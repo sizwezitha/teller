@@ -235,7 +235,7 @@ async function runParallelResearch(
       }
     }
     if (!assistant) {
-      throw new Error("Teller AI could not fit this request within the available credits.");
+      throw new Error("Grope could not fit this request within the available credits.");
     }
 
     const toolCalls = assistant.tool_calls || [];
@@ -245,7 +245,7 @@ async function runParallelResearch(
       break;
     }
     if (toolCallCount + toolCalls.length > 5) {
-      throw new Error("Teller AI reached the maximum number of web lookups for one request.");
+      throw new Error("Grope reached the maximum number of web lookups for one request.");
     }
 
     toolMessages.push({
@@ -255,10 +255,10 @@ async function runParallelResearch(
     });
     for (const toolCall of toolCalls) {
       const toolName = mapOpenAIToolNameToParallelTool(toolCall.function.name);
-      if (!toolName) throw new Error("Teller AI requested an unsupported Parallel action.");
+      if (!toolName) throw new Error("Grope requested an unsupported Parallel action.");
       const rawArguments: unknown = JSON.parse(toolCall.function.arguments);
       if (!rawArguments || typeof rawArguments !== "object" || Array.isArray(rawArguments)) {
-        throw new Error("Teller AI returned invalid Parallel tool arguments.");
+        throw new Error("Grope returned invalid Parallel tool arguments.");
       }
       const toolArguments = rawArguments as Record<string, unknown>;
       if (toolName === "image_search" && !process.env.PARALLEL_API_KEY) {
@@ -284,10 +284,10 @@ async function runParallelResearch(
     }
   }
   if (!completed) {
-    throw new Error("Teller AI reached the maximum number of web lookup steps for one request.");
+    throw new Error("Grope reached the maximum number of web lookup steps for one request.");
   }
   if (reply === null) {
-    throw new Error("Teller AI could not fit this request within the available credits.");
+    throw new Error("Grope could not fit this request within the available credits.");
   }
   return { reply, imageSearchResults };
 }
@@ -298,7 +298,7 @@ function getChatStreamErrorMessage(error: unknown) {
   }
   if (getAffordableOutputTokens(error) !== null ||
     (error instanceof Error && /"code"\s*:\s*402/.test(error.message))) {
-    return "Teller AI could not complete the request. Please try again shortly.";
+    return "Grope could not complete the request. Please try again shortly.";
   }
   return "Something went wrong.";
 }
@@ -526,7 +526,7 @@ export async function POST(req: Request) {
             compactPrompt,
             ...(isMapsAgent
               ? {
-                  systemPrompt: "You are CyberMaps, a concise directional assistant. Help clarify locations and travel modes, but rely on the interactive Google map shown in the app for routes and current map information. Do not invent turn-by-turn directions, travel times, traffic conditions, or closures. Invite the user to open the map for current route details.",
+                  systemPrompt: "You are Grope, a concise directional assistant. Help clarify locations and travel modes, but rely on the interactive Google map shown in the app for routes and current map information. Do not invent turn-by-turn directions, travel times, traffic conditions, or closures. Invite the user to open the map for current route details.",
                 }
               : {}),
           });
@@ -549,7 +549,7 @@ export async function POST(req: Request) {
       return createResearchResponse(messages, userId, country, userMemory);
     }
     if (reply === null) {
-      throw lastCreditError || new Error("Teller AI could not fit this request within the available credits.");
+      throw lastCreditError || new Error("Grope could not fit this request within the available credits.");
     }
 
     const { reply: answer, choices } = isMapsAgent
@@ -577,7 +577,7 @@ export async function POST(req: Request) {
 
     if (getAffordableOutputTokens(error) !== null || (error instanceof Error && /"code"\s*:\s*402/.test(error.message))) {
       return NextResponse.json(
-        { error: "Teller AI could not complete the request. Please try again shortly." },
+        { error: "Grope could not complete the request. Please try again shortly." },
         { status: 503 },
       );
     }

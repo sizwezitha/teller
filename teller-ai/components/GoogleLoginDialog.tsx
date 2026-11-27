@@ -63,7 +63,7 @@ export default function GoogleLoginDialog({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-xl font-semibold" id="google-login-title">
-              Log in to Teller AI
+              Log in to Grope
             </h2>
             <p className="mt-2 text-sm text-neutral-400">
               {description}

@@ -106,7 +106,7 @@ export async function initializeParallelMcp(): Promise<ParallelMcpSession> {
     params: {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: "Teller AI", version: "1.0.0" },
+      clientInfo: { name: "Grope", version: "1.0.0" },
     },
   });
   if (!result) throw new ParallelMcpError("Parallel MCP did not complete initialization.");
@@ -172,7 +172,7 @@ export async function callParallelTool(
   args: Record<string, unknown>,
 ) {
   if (!ENABLED_PARALLEL_TOOLS.has(toolName)) {
-    throw new ParallelMcpError("That Parallel MCP tool is not enabled in Teller AI.");
+    throw new ParallelMcpError("That Parallel MCP tool is not enabled in Grope.");
   }
   const result = await postMcpMessage(session, {
     jsonrpc: "2.0",

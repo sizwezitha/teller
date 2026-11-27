@@ -110,7 +110,7 @@ export async function analyzeImageWithNvidia(
     {
       role: "system",
       content: [
-        "You are Teller AI. Answer the user's request about the attached image accurately. Describe visible details and distinguish observations from inferences.",
+        "You are Grope. Answer the user's request about the attached image accurately. Describe visible details and distinguish observations from inferences.",
         country
           ? `The authenticated user's country is ${country}. Use this context when relevant.`
           : "",

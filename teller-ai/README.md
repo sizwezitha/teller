@@ -25,15 +25,15 @@ the app's labeled local test account.
 
 ## Image generation
 
-Text chat, conversation titles, and CyberMail use NVIDIA's Nemotron 3.5 Bolt E4B model. Set the server-side `NVIDIA_API_KEY`; there is no provider fallback. NVIDIA's endpoint defaults to `https://integrate.api.nvidia.com/v1/chat/completions`; override it with `NVIDIA_API_BASE_URL` and set the chat model with `NVIDIA_CHAT_MODEL` (default `nvidia/nemotron-3.5-bolt-e4b`). Image-intent classification, image analysis, and audio transcription use `NVIDIA_MODEL` (configured as Nemotron 3.5 Super VL in `.env.local`).
+Text chat, conversation titles, and Grope use NVIDIA's Nemotron 3.5 Bolt E4B model. Set the server-side `NVIDIA_API_KEY`; there is no provider fallback. NVIDIA's endpoint defaults to `https://integrate.api.nvidia.com/v1/chat/completions`; override it with `NVIDIA_API_BASE_URL` and set the chat model with `NVIDIA_CHAT_MODEL` (default `nvidia/nemotron-3.5-bolt-e4b`). Image-intent classification, image analysis, and audio transcription use `NVIDIA_MODEL` (configured as Nemotron 3.5 Super VL in `.env.local`).
 
 AI replies include an opt-in **Listen** control that formats the reply for speech (removing Markdown and reading link labels instead of URLs). While audio plays, the current spoken text is displayed under the reply. NVIDIA's Magpie TTS Zero-Shot model generates WAV audio first; if NVIDIA is unavailable, speech falls back to OpenRouter's `heygen/heygen-voice-1-turbo:free` model and returns WAV. Both providers use the shared voice sample. Set the server-only `OPENROUTER_API_KEY` to enable the TTS fallback; it is used only for speech. The sample is managed by `sizwe@qqwertyworkflow.co.za` in **Account Settings** and is used for speech generation across all accounts. The manager can upload or replace the sample using any browser-supported audio format. The sample is stored in PostgreSQL. The browser automatically takes the first 10 seconds, downmixes to mono, resamples to 22.05 kHz, and encodes 16-bit PCM WAV; recordings must be at least 3 seconds. For initial setup without using the UI, `NVIDIA_TTS_VOICE_PROMPT_PATH` can seed the shared Postgres sample when it has not been uploaded. The sample is sent to the speech provider with each synthesis request and is not exposed to the browser. `NVIDIA_TTS_API_URL` can override the default NVIDIA hosted endpoint. Magpie Zero-Shot requires NVIDIA access approval; see [NVIDIA's voice-cloning setup](https://docs.nvidia.com/nim/speech/latest/tts/voice-cloning.html). TTS playback requires the user to be signed in; voice-sample uploads are restricted to the manager account.
 
-Teller AI may make mistakes; check important information. Signed-in users can save up to 20 personal memory details by starting a chat message with “Remember that…” or adding them in Account Settings. Saved memory is included in future Teller AI, CyberMaps, and CyberMail replies when relevant. Users can review or delete saved details in Account Settings; the app does not automatically summarize or save chat history.
+Grope may make mistakes; check important information. Signed-in users can save up to 20 personal memory details by starting a chat message with “Remember that…” or adding them in Account Settings. Saved memory is included in future Grope, Grope, and Grope replies when relevant. Users can review or delete saved details in Account Settings; the app does not automatically summarize or save chat history.
 
 Image generation uses only Cloudflare Workers AI's FLUX.2 Klein 4B model (`@cf/black-forest-labs/flux-2-klein-4b`); the model is fixed and cannot be overridden. Set the server-only `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` values; the token needs Workers AI Read and Edit permissions. For signed-in Teller chats, NVIDIA Nemotron Super classifies each text prompt as image generation or chat, and FLUX.2 generates requested images. Generated images default to 1024 × 1024. Before an image is saved or presented as complete, NVIDIA verifies that it contains a visible result and follows the requested change, using the reference image when one is provided; its factual caption is also used for the image's Listen reply. Keep `NVIDIA_API_KEY` configured for validation, captions, and image follow-up questions. Users can request edits or ask for another variation in the same conversation, and the app uses the latest generated image as the reference. JPEG, PNG, and WebP uploads up to 3 MB are analyzed when the prompt asks a question and used as reference images when the prompt asks for an edit. Reference images are resized to fit within 511 × 511 pixels for FLUX.2 Klein.
 
-Teller AI can use Parallel's remote MCP server for web search, page fetch, web research, structured web decisions, and image search in regular chats. Image search results appear as linked thumbnails with source pages; requests without a key use the fast mode. The server is available without a key at lower rate limits; set the optional server-only `PARALLEL_API_KEY` to enable authenticated access, including `web_research`. Authenticated requests are billed to the Parallel account. Retrieved web content is treated as untrusted input. Configure the key in the deployment environment and do not expose it through `NEXT_PUBLIC_*` variables.
+Grope can use Parallel's remote MCP server for web search, page fetch, web research, structured web decisions, and image search in regular chats. Image search results appear as linked thumbnails with source pages; requests without a key use the fast mode. The server is available without a key at lower rate limits; set the optional server-only `PARALLEL_API_KEY` to enable authenticated access, including `web_research`. Authenticated requests are billed to the Parallel account. Retrieved web content is treated as untrusted input. Configure the key in the deployment environment and do not expose it through `NEXT_PUBLIC_*` variables.
 
 Daily image-generation limits are 5 for Free, 25 for Pro, and 30 for Business plans. Limits reset at midnight UTC. When the daily limit is reached, the chat reports that image generation is unavailable until tomorrow.
 
@@ -43,9 +43,9 @@ PayPal checkout uses the Live API by default. Configure `PAYPAL_CLIENT_ID` and `
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
-## CyberMail: Gmail and Calendar
+## Grope: Gmail and Calendar
 
-Choose CyberMail from the Mode menu in the chat prompt to use Google's remote Gmail MCP server for supported Gmail searches, thread reads, and draft creation, and the Google Calendar API for listing and creating primary-calendar events. It never sends email. Creating a Gmail draft or Calendar event requires an explicit confirmation in the chat. Each mode has a separate chat history; switching modes resumes the latest chat in that mode or starts one if none exists.
+Choose Grope from the Mode menu in the chat prompt to use Google's remote Gmail MCP server for supported Gmail searches, thread reads, and draft creation, and the Google Calendar API for listing and creating primary-calendar events. It never sends email. Creating a Gmail draft or Calendar event requires an explicit confirmation in the chat. Each mode has a separate chat history; switching modes resumes the latest chat in that mode or starts one if none exists.
 
 To enable the Google connection:
 
@@ -56,23 +56,23 @@ To enable the Google connection:
    - `https://www.googleapis.com/auth/calendar.events`
 3. Create a **Web application** OAuth client. Add the exact deployed callback URL (for local development, `http://localhost:3000/api/google/callback`) as an authorized redirect URI.
 4. Set these server-only environment variables from `.env.example`:
-   - `CYBERMAIL_DATABASE_URL` — optional dedicated Postgres connection string for CyberMail's Google OAuth tokens, OAuth states, and pending actions. If omitted, these use `DATABASE_URL`.
+   - `CYBERMAIL_DATABASE_URL` — optional dedicated Postgres connection string for Grope's Google OAuth tokens, OAuth states, and pending actions. If omitted, these use `DATABASE_URL`.
    - `GOOGLE_OAUTH_CLIENT_ID`
    - `GOOGLE_OAUTH_CLIENT_SECRET`
    - `GOOGLE_OAUTH_REDIRECT_URI`
    - `GOOGLE_TOKEN_ENCRYPTION_KEY` — a base64-encoded 32-byte key; for example, generate one with `openssl rand -base64 32`.
    - `GMAIL_MCP_SERVER_URL` is optional and defaults to `https://gmailmcp.googleapis.com/mcp/v1`.
-5. Ensure `DATABASE_URL` and, if using a separate CyberMail database, `CYBERMAIL_DATABASE_URL` are configured. OAuth tokens are encrypted before being stored in Postgres. If you switch to a new CyberMail database, reconnect the Google account there. Do not put database credentials or Google credentials in `NEXT_PUBLIC_*` variables or commit them.
+5. Ensure `DATABASE_URL` and, if using a separate Grope database, `CYBERMAIL_DATABASE_URL` are configured. OAuth tokens are encrypted before being stored in Postgres. If you switch to a new Grope database, reconnect the Google account there. Do not put database credentials or Google credentials in `NEXT_PUBLIC_*` variables or commit them.
 
-After the server is configured, sign in to Teller, open **Account Settings**, and choose **Connect Google**. Users can connect or disconnect their own Google account there. The standalone `gmail_teller.py` script and its `credentials.json` file are not used by the Next.js app; CyberMail uses the Web application OAuth client configured with the server-side environment variables above.
+After the server is configured, sign in to Teller, open **Account Settings**, and choose **Connect Google**. Users can connect or disconnect their own Google account there. The standalone `gmail_teller.py` script and its `credentials.json` file are not used by the Next.js app; Grope uses the Web application OAuth client configured with the server-side environment variables above.
 
 Google may require OAuth app verification before external users can grant sensitive Gmail and Calendar scopes. While the consent screen is in testing mode, add the intended accounts as test users.
 
-CyberMail treats retrieved email and calendar content as untrusted input. Users should still review draft/event details before confirming. For Google's Gmail MCP setup and security guidance, see [Configure the Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server).
+Grope treats retrieved email and calendar content as untrusted input. Users should still review draft/event details before confirming. For Google's Gmail MCP setup and security guidance, see [Configure the Gmail MCP server](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server).
 
-## CyberMaps: interactive maps and directions
+## Grope: interactive maps and directions
 
-Choose CyberMaps from the Mode menu in the chat prompt. Ask it to show a place or give directions, such as “directions from Cape Town Station to Table Mountain by transit.” The app embeds an interactive Google Maps search or directions map and stores the latest map request with the CyberMaps chat.
+Choose Grope from the Mode menu in the chat prompt. Ask it to show a place or give directions, such as “directions from Cape Town Station to Table Mountain by transit.” The app embeds an interactive Google Maps search or directions map and stores the latest map request with the Grope chat.
 
 To enable the embedded map:
 
@@ -80,7 +80,7 @@ To enable the embedded map:
 2. Create an API key and restrict it to the Maps Embed API and your app's HTTP referrers.
 3. Set `NEXT_PUBLIC_GOOGLE_MAPS_EMBED_API_KEY` in `.env.local`. This key is intentionally visible in the browser for the embed request, so restrict it in Google Cloud; do not use an unrestricted key.
 
-Without the key, CyberMaps still provides a link to open the requested search or route in Google Maps. The embedded map provides current interactive Google Maps content; the chat assistant does not claim live traffic or route estimates.
+Without the key, Grope still provides a link to open the requested search or route in Google Maps. The embedded map provides current interactive Google Maps content; the chat assistant does not claim live traffic or route estimates.
 
 ## Learn More
 

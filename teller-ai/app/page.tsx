@@ -16,7 +16,7 @@ export default function HomePage() {
 
       <div className="mx-auto flex min-h-screen max-w-7xl flex-col px-5 sm:px-8">
         <header className="flex items-center justify-between border-b border-white/[0.09] py-5">
-          <Link href="/" aria-label="Teller AI home" className="flex items-center gap-3">
+          <Link href="/" aria-label="Grope home" className="flex items-center gap-3">
             <Image
               src={metallicTEmblem}
               alt=""
@@ -24,7 +24,7 @@ export default function HomePage() {
               className="h-10 w-10 rounded-full object-cover drop-shadow-[0_0_16px_rgba(59,130,246,0.3)]"
             />
             <span className="text-sm font-semibold tracking-[0.18em]">
-              TELLER <span className="text-blue-200/55">AI</span>
+              TURBO
             </span>
           </Link>
 

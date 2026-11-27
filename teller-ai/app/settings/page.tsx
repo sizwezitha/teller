@@ -1,7 +1,7 @@
 "use client";
 
 import { useAppAuth } from "@/components/Auth0Provider";
-import { CalendarDays, Check, LoaderCircle, Mail, Upload } from "lucide-react";
+import { LoaderCircle, Upload } from "lucide-react";
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import PayPalUpgradeButton from "@/components/PayPalUpgradeButton";
 import { COUNTRY_OPTIONS, PHONE_CODE_OPTIONS, countryFlag, splitInternationalPhone } from "@/lib/country-options";
@@ -627,71 +627,6 @@ export default function AccountSettingsPage() {
             </div>
           </section>
 
-          <section className="rounded-xl border border-neutral-800 bg-neutral-950 p-5">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <h2 className="text-lg font-semibold">CyberMail Google account</h2>
-                <p className="mt-2 max-w-2xl text-sm text-neutral-400">
-                  Connect Gmail and Google Calendar to search messages, review your calendar, create drafts, and add events. Drafts and events require your confirmation; CyberMail does not send email.
-                </p>
-                <div className="mt-3 flex flex-wrap gap-3 text-xs text-neutral-400">
-                  <span className="inline-flex items-center gap-1.5"><Mail size={14} aria-hidden="true" /> Gmail</span>
-                  <span className="inline-flex items-center gap-1.5"><CalendarDays size={14} aria-hidden="true" /> Google Calendar</span>
-                </div>
-              </div>
-              {isAuthenticated ? (
-                isLoadingGoogleConnection ? (
-                  <span className="inline-flex items-center gap-2 text-sm text-neutral-400" role="status">
-                    <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
-                    Checking connection...
-                  </span>
-                ) : googleConnection?.connected ? (
-                  <button
-                    type="button"
-                    onClick={() => void disconnectGoogleAccount()}
-                    disabled={isGoogleConnectionBusy}
-                    className="rounded-lg border border-neutral-700 px-3 py-2 text-sm text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
-                  >
-                    {isGoogleConnectionBusy ? "Disconnecting..." : "Disconnect Google"}
-                  </button>
-                ) : googleConnection?.configured ? (
-                  <button
-                    type="button"
-                    onClick={() => void connectGoogleAccount()}
-                    disabled={isGoogleConnectionBusy}
-                    className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-neutral-950 hover:bg-neutral-200 disabled:opacity-50"
-                  >
-                    {isGoogleConnectionBusy ? "Connecting..." : "Connect Google"}
-                  </button>
-                ) : (
-                  <span className="rounded-lg border border-amber-500/30 px-3 py-2 text-xs text-amber-200">
-                    Server setup required
-                  </span>
-                )
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => loginWithRedirect({ appState: { returnTo: "/settings" } })}
-                  className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-neutral-950 hover:bg-neutral-200"
-                >
-                  Log in to connect
-                </button>
-              )}
-            </div>
-            {googleConnection?.connected && (
-              <p className="mt-3 inline-flex items-center gap-2 text-sm text-emerald-300">
-                <Check size={16} aria-hidden="true" />
-                Connected as {googleConnection.email}
-              </p>
-            )}
-            {isAuthenticated && googleConnection && !googleConnection.configured && (
-              <p className="mt-3 text-xs leading-5 text-neutral-400">
-                The site administrator must configure the server-side Google OAuth client and token encryption key before accounts can connect.
-              </p>
-            )}
-            {googleConnectionMessage && <p className="mt-3 text-sm text-emerald-400" role="status">{googleConnectionMessage}</p>}
-            {googleConnectionError && <p className="mt-3 text-sm text-rose-300" role="alert">{googleConnectionError}</p>}
-          </section>
 
           {isAuthenticated && (
             <section className="rounded-xl border border-neutral-800 bg-neutral-950 p-5">
@@ -699,7 +634,7 @@ export default function AccountSettingsPage() {
                 <div>
                   <h2 className="text-lg font-semibold">Saved AI memory</h2>
                   <p className="mt-2 max-w-2xl text-sm text-neutral-400">
-                    Only details you add here or explicitly ask Teller AI to remember are saved. They can personalize future chats across Teller AI, CyberMaps, and CyberMail. Review or delete them at any time.
+                    Only details you add here or explicitly ask Grope to remember are saved. They can personalize future chats across Grope, Grope, and Grope. Review or delete them at any time.
                   </p>
                 </div>
                 {userMemories.length > 0 && (
