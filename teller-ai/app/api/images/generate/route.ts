@@ -14,6 +14,7 @@ import {
   getUserAccountData,
 } from "@/lib/postgres";
 import { getPlanKey, plans } from "@/lib/plans";
+import { LOCAL_TEST_USER_ID } from "@/lib/local-test-auth";
 
 export const runtime = "nodejs";
 
@@ -83,6 +84,9 @@ export async function POST(request: Request) {
     }
     let storedReference: { bytes: Buffer; mediaType: string } | undefined;
     if (referenceImageStoragePath) {
+      if (userId === LOCAL_TEST_USER_ID) {
+        return NextResponse.json({ error: "The reference image is not available in the local test session." }, { status: 400 });
+      }
       const mediaId = referenceImageStoragePath.match(/^postgres:([0-9a-f-]{36})$/i)?.[1];
       if (!mediaId) {
         return NextResponse.json({ error: "The reference image is invalid." }, { status: 400 });
@@ -103,15 +107,18 @@ export async function POST(request: Request) {
       );
     }
 
-    const account = await getUserAccountData(userId);
-    const planKey = getPlanKey(account.planKey) || "free";
+    const planKey = userId === LOCAL_TEST_USER_ID
+      ? "free"
+      : getPlanKey((await getUserAccountData(userId)).planKey) || "free";
     const plan = plans[planKey];
     const usageDate = getCurrentUsageDate();
-    const imageGenerationCount = await reserveUserDailyImageGeneration(
-      userId,
-      plan.imageGenerationLimit,
-      usageDate,
-    );
+    const imageGenerationCount = userId === LOCAL_TEST_USER_ID
+      ? 1
+      : await reserveUserDailyImageGeneration(
+          userId,
+          plan.imageGenerationLimit,
+          usageDate,
+        );
     if (imageGenerationCount === null) {
       const upgradeText = planKey === "free"
         ? " Upgrade to Pro for 25 images per day."
@@ -130,7 +137,9 @@ export async function POST(request: Request) {
         { status: 429 },
       );
     }
-    imageReservation = { userId, usageDate };
+    if (userId !== LOCAL_TEST_USER_ID) {
+      imageReservation = { userId, usageDate };
+    }
     request.signal.throwIfAborted();
 
     const image = await generateImageWithCloudflare(
@@ -148,17 +157,19 @@ export async function POST(request: Request) {
     }
 
     const imageBytes = Buffer.from(dataUrl[2], "base64");
-    const mediaId = await saveUserChatMedia(
-      userId,
-      typeof body.historyId === "string" ? body.historyId.slice(0, 100) : "generated",
-      "generated-image",
-      dataUrl[1],
-      imageBytes,
-    );
+    const mediaId = userId === LOCAL_TEST_USER_ID
+      ? null
+      : await saveUserChatMedia(
+          userId,
+          typeof body.historyId === "string" ? body.historyId.slice(0, 100) : "generated",
+          "generated-image",
+          dataUrl[1],
+          imageBytes,
+        );
     imageReservation = null;
     return NextResponse.json({
       imageUrl: `data:${dataUrl[1]};base64,${imageBytes.toString("base64")}`,
-      imageStoragePath: `postgres:${mediaId}`,
+      ...(mediaId ? { imageStoragePath: `postgres:${mediaId}` } : {}),
       prompt: image.prompt,
       imageDescription: image.prompt.slice(0, 600),
       imageGenerationCount,

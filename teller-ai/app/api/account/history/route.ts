@@ -6,6 +6,7 @@ import {
   saveUserChatHistory,
   saveUserChatMedia,
 } from "@/lib/postgres";
+import { LOCAL_TEST_USER_ID } from "@/lib/local-test-auth";
 
 export const runtime = "nodejs";
 
@@ -183,6 +184,9 @@ async function toClientHistory(history: ReturnType<typeof sanitizeHistory>, user
 export async function GET(request: Request) {
   const userId = await getAuthenticatedUserId(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (userId === LOCAL_TEST_USER_ID) {
+    return NextResponse.json({ history: [] }, { headers: { "Cache-Control": "private, no-store" } });
+  }
 
   try {
     const chatData = await getUserChatData(userId);
@@ -199,6 +203,9 @@ export async function GET(request: Request) {
 export async function PUT(request: Request) {
   const userId = await getAuthenticatedUserId(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (userId === LOCAL_TEST_USER_ID) {
+    return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "private, no-store" } });
+  }
 
   try {
     const body = await request.json();

@@ -85,6 +85,30 @@ export async function PATCH(request: Request) {
   if (!identity) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   const userId = identity.sub;
 
+  if (userId === LOCAL_TEST_USER_ID && process.env.NODE_ENV === "development") {
+    try {
+      const body = await request.json();
+      const firstName = typeof body.firstName === "string" ? body.firstName.trim() : "";
+      const surname = typeof body.surname === "string" ? body.surname.trim() : "";
+      const country = typeof body.country === "string" ? body.country.trim().toUpperCase() : "";
+      const phoneCountry = typeof body.phoneCountry === "string" ? body.phoneCountry.trim().toUpperCase() : "US";
+      const phoneCountryCode = PHONE_CODE_OPTIONS.find((option) => option.code === phoneCountry)?.dialCode || "";
+      const phoneNumber = typeof body.phoneNumber === "string" ? body.phoneNumber.trim() : "";
+      return NextResponse.json({
+        name: [firstName, surname].filter(Boolean).join(" "),
+        firstName,
+        surname,
+        country,
+        phone: `${phoneCountryCode}${phoneNumber.replace(/\D/g, "")}`,
+        phoneCountryCode,
+        phoneCountry,
+        phoneNumber,
+      });
+    } catch {
+      return NextResponse.json({ error: "Could not update profile." }, { status: 400 });
+    }
+  }
+
   try {
     const body = await request.json();
     const firstName = typeof body.firstName === "string" ? body.firstName.trim() : "";

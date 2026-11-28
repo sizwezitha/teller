@@ -9,6 +9,7 @@ import {
   MAX_PROFILE_PICTURE_BYTES,
   PROFILE_PICTURE_TYPES,
 } from "@/lib/profile-picture";
+import { LOCAL_TEST_USER_ID } from "@/lib/local-test-auth";
 
 export const runtime = "nodejs";
 
@@ -54,6 +55,12 @@ export async function POST(request: Request) {
   }
 
   try {
+    if (userId === LOCAL_TEST_USER_ID) {
+      return NextResponse.json({
+        picture: `data:image/webp;base64,${image.toString("base64")}`,
+        hasCustomPicture: true,
+      }, { headers: { "Cache-Control": "private, no-store" } });
+    }
     await saveUserProfilePicture(userId, image);
   } catch (error) {
     console.error("Profile picture upload error:", error);
@@ -69,6 +76,9 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   const userId = await getAuthenticatedUserId(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (userId === LOCAL_TEST_USER_ID) {
+    return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "private, no-store" } });
+  }
 
   try {
     await deleteUserProfilePicture(userId);

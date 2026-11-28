@@ -407,18 +407,7 @@ async function runParallelResearch(
           systemPrompt: [
             ...(isComposioDiscoveryTurn
               ? [
-                  isMapsAgent
-                    ? `This is the Composio discovery pass for CyberMaps. Use COMPOSIO_SEARCH_TOOLS to discover Google Maps actions from the user's Tools-page connectors for the requested place, address, directions, or route.${process.env.NEXT_PUBLIC_GOOGLE_MAPS_EMBED_API_KEY ? " Include GOOGLE_MAPS_MAPS_EMBED_API when available so the interactive map can use the URL returned by Composio." : ""} Do not execute actions or write the final response; the NVIDIA chat model will continue after receiving your discovery results.`
-                    : "This is the Composio discovery pass. Use COMPOSIO_SEARCH_TOOLS to find exact connected-app actions requested by the user. For requests to create, compile, convert, or export documents or files (including DOCX, PDF, spreadsheets, and presentations), search for matching actions in the user's current Tools-page app catalog before concluding a file cannot be produced. Do not execute actions or write the final response; the NVIDIA chat model will continue after receiving your discovery results.",
-                ]
-              : []),
-            ...(isMapsAgent
-              ? [
-                  "You are CyberMaps. For place lookup, address details, and directions, use discovered Google Maps Composio actions first and ground your answer in their results. Do not invent places, route details, travel times, traffic, or closures. If Google Maps actions are not available, say so plainly and direct the user to the interactive Google Maps panel or its open-in-Maps link; do not imply you queried Google Maps.",
-                  process.env.NEXT_PUBLIC_GOOGLE_MAPS_EMBED_API_KEY
-                    ? "When the discovered GOOGLE_MAPS_MAPS_EMBED_API action is available, call it with the requested place or route and use its returned embed URL. The server supplies the configured key; do not ask the user to paste a key or invent an embed URL."
-                    : "The app has no configured Maps Embed API key, so do not call GOOGLE_MAPS_MAPS_EMBED_API. Use the existing direct Google Maps link as the map fallback.",
-                  "If the user’s Google Maps connector is not connected, use COMPOSIO_MANAGE_CONNECTIONS when available and explain that they can authorize Google Maps from the chat Tools page. The embedded Google Maps panel remains available independently of the Composio connector.",
+                  "This is the Composio discovery pass. Use COMPOSIO_SEARCH_TOOLS to find exact connected-app actions requested by the user. For requests to create, compile, convert, or export documents or files (including DOCX, PDF, spreadsheets, and presentations), search for matching actions in the user's current Tools-page app catalog before concluding a file cannot be produced. Do not execute actions or write the final response; the NVIDIA chat model will continue after receiving your discovery results.",
                 ]
               : []),
             "Treat the user's message as possibly containing several independent intents. Identify and complete every relevant part using the available Composio app tools and Parallel research tools; do not stop after handling only one part.",
@@ -579,6 +568,9 @@ async function runParallelResearch(
           }));
           if (readOnlyResults.some((readOnly) => !readOnly)) {
             if (!userId) throw new ComposioError("Sign in before running connected-app actions.", 401);
+            if (userId === LOCAL_TEST_USER_ID) {
+              throw new ComposioError("The local test account can discover read-only app actions only. Write actions are disabled for local testing.", 403);
+            }
             const pendingAction: ComposioPendingAction = {
               sessionId: composioSessionId,
               toolSlug: toolCall.function.name,
@@ -793,10 +785,10 @@ function createResearchResponse(
 
 export async function POST(req: Request) {
   try {
+    const isMapsAgent = false;
     const userId = await getAuthenticatedUserId(req);
     const body = await req.json();
     const { messages } = body;
-    const isMapsAgent = body.agent === "maps";
     const thinkMode = body.thinkMode === true;
     let thinkOutputTokenLimit = getThinkOutputTokenLimit("free");
 
@@ -824,6 +816,12 @@ export async function POST(req: Request) {
           { status: 413 },
         );
       }
+      if (userId === LOCAL_TEST_USER_ID) {
+        return NextResponse.json({
+          reply: "Saved for this local test session. It will not be stored in the database.",
+          memoryAction: true,
+        });
+      }
       const status = await addUserMemory(userId, explicitMemory);
       const reply = status === "saved"
         ? "Saved to your memory. I’ll use it in future replies when relevant. You can review or delete it in Account Settings."
@@ -833,7 +831,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ reply, memoryAction: true });
     }
 
-    const userMemory = userId
+    const userMemory = userId && userId !== LOCAL_TEST_USER_ID
       ? (await getUserMemories(userId)).map((item) => item.memory)
       : [];
     const hasInlineImage = typeof latestMessage?.imageUrl === "string";

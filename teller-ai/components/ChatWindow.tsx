@@ -12,8 +12,6 @@ import {
   Download,
   Images,
   LoaderCircle,
-  MapPinned,
-  Mail,
   Mic,
   Pencil,
   Paperclip,
@@ -43,7 +41,7 @@ type Message = {
   content: string;
   createdAt?: number;
   choices?: string[];
-  pendingAction?: CyberPendingAction | ComposioPendingAction;
+  pendingAction?: ComposioPendingAction;
   imageUrl?: string;
   imageStoragePath?: string;
   imageDescription?: string;
@@ -76,12 +74,8 @@ type SearchedImageResult = {
   height?: number;
 };
 
-type AgentMode = "teller" | "cyber" | "maps";
-type CyberPendingAction = {
-  id: string;
-  type: "gmail.create_draft" | "calendar.create_event";
-  arguments: Record<string, unknown>;
-};
+type AgentMode = "teller";
+
 type ComposioPendingAction = {
   id: string;
   type: "composio.multi_execute";
@@ -100,12 +94,6 @@ type HistoryItem = {
   mapEmbedUrl?: string | null;
   messages: Message[];
   updatedAt: number;
-};
-
-type GoogleConnectionStatus = {
-  configured: boolean;
-  connected: boolean;
-  email: string | null;
 };
 
 type IntegrationToolkit = {
@@ -319,7 +307,7 @@ type GeneratedImage = {
 type Theme = "auto" | "dark" | "light";
 type VoiceReplySegment = { text: string; duration: number };
 function getTellerGreeting() {
-  return "Hello! What can I do for you today?";
+  return "Hello! What would you like me to help you accomplish?";
 }
 
 type SpeechRecognitionResultLike = { 0: { transcript: string } };
@@ -378,12 +366,6 @@ function getVoiceContent(message: Message) {
 }
 
 function getModeGreeting(agent: AgentMode) {
-  if (agent === "cyber") {
-    return "Hi, I’m CyberMail. Connect Gmail from Tools to search and summarize email. Connect Google Calendar here to review events. I’ll ask before creating drafts or events.";
-  }
-  if (agent === "maps") {
-    return "Hi, I’m CyberMaps. Ask me to find a place or get directions, for example “directions from Cape Town Station to Table Mountain by transit.” The live map will update alongside our chat.";
-  }
   return getTellerGreeting();
 }
 
@@ -636,18 +618,6 @@ function isComposioPendingAction(value: unknown): value is ComposioPendingAction
         !Array.isArray(nested.arguments)
       );
     })
-  );
-}
-
-function isCyberPendingAction(value: unknown): value is CyberPendingAction {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const action = value as Record<string, unknown>;
-  return (
-    typeof action.id === "string" &&
-    (action.type === "gmail.create_draft" || action.type === "calendar.create_event") &&
-    typeof action.arguments === "object" &&
-    action.arguments !== null &&
-    !Array.isArray(action.arguments)
   );
 }
 
@@ -939,10 +909,6 @@ export default function ChatWindow() {
   const thinkWouldExceedChatLimit = monthlyChatCount + (thinkMode ? THINK_MODE_USAGE_COST : 1) > usageLimit;
   const [, setDailyImageCount] = useState(0);
   const [, setDailyImageLimit] = useState(5);
-  const [googleConnection, setGoogleConnection] = useState<GoogleConnectionStatus | null>(null);
-  const [googleConnectionError, setGoogleConnectionError] = useState("");
-  const [googleConnectionNotice, setGoogleConnectionNotice] = useState("");
-  const [googleConnectionBusy, setGoogleConnectionBusy] = useState(false);
   const [confirmingActionId, setConfirmingActionId] = useState<string | null>(null);
   const accountProfile = {
     name: user?.name || "Teller User",
@@ -1022,40 +988,6 @@ export default function ChatWindow() {
     }
   }, [activeHistoryId]);
 
-  useEffect(() => {
-    if (activeAgent !== "cyber" || isAuthLoading) return;
-    if (!hasSession) return;
-    let cancelled = false;
-    getAccessTokenSilently()
-      .then((token) => fetch("/api/google/connect", { headers: { Authorization: `Bearer ${token}` } }))
-      .then(async (response) => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Could not check the Google connection.");
-        if (!cancelled) {
-          setGoogleConnection(data as GoogleConnectionStatus);
-          const params = new URLSearchParams(window.location.search);
-          const googleResult = params.get("google");
-          if (googleResult === "connected") setGoogleConnectionNotice("Google Calendar connected.");
-          if (googleResult === "error") setGoogleConnectionError("Google Calendar connection did not complete. Try again.");
-          if (googleResult) {
-            params.delete("google");
-            params.delete("reason");
-            const query = params.toString();
-            window.history.replaceState({}, document.title, `${window.location.pathname}${query ? `?${query}` : ""}`);
-          }
-        }
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setGoogleConnectionError(getErrorMessage(error));
-          setGoogleConnection(null);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeAgent, getAccessTokenSilently, hasSession, isAuthLoading]);
-
   useEffect(() => () => {
     generatedImageUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     generatedImageUrlsRef.current.clear();
@@ -1134,7 +1066,7 @@ export default function ChatWindow() {
             setHistories(remoteHistories);
             selectHistory(remoteHistories[0].id);
             setMessages(remoteHistories[0].messages);
-            setActiveAgent(remoteHistories[0].agent === "cyber" || remoteHistories[0].agent === "maps" ? remoteHistories[0].agent : "teller");
+            setActiveAgent("teller");
             setActiveMapQuery(typeof remoteHistories[0].mapQuery === "string" ? remoteHistories[0].mapQuery : "");
           } else {
             const initialMessages: Message[] = [
@@ -1197,41 +1129,12 @@ export default function ChatWindow() {
   useEffect(() => {
     if (!isMounted || isAuthLoading || !historyHydratedRef.current || agentQueryHandledRef.current) return;
     const url = new URL(window.location.href);
-    const requestedAgent = url.searchParams.get("agent");
-    if (requestedAgent !== "cyber" && requestedAgent !== "maps") {
-      agentQueryHandledRef.current = true;
-      return;
-    }
     agentQueryHandledRef.current = true;
-    url.searchParams.delete("agent");
-    window.history.replaceState({}, document.title, `${url.pathname}${url.search}`);
-    const modeHistory = histories.find((history) => (
-      (history.agent === "cyber" || history.agent === "maps" ? history.agent : "teller") === requestedAgent
-    ));
-    if (modeHistory) {
-      selectHistory(modeHistory.id);
-      setActiveAgent(requestedAgent);
-      setActiveMapQuery(typeof modeHistory.mapQuery === "string" ? modeHistory.mapQuery : "");
-      setMessages(modeHistory.messages);
-    } else {
-      const id = Date.now().toString();
-      const initialMessages: Message[] = [
-        { role: "assistant", content: getModeGreeting(requestedAgent), createdAt: Date.now() },
-      ];
-      const newHistory: HistoryItem = {
-        id,
-        title: "New chat",
-        agent: requestedAgent,
-        ...(requestedAgent === "maps" ? { mapQuery: "" } : {}),
-        messages: initialMessages,
-        updatedAt: Date.now(),
-      };
-      setHistories((previous) => [newHistory, ...previous]);
-      selectHistory(id);
-      setActiveAgent(requestedAgent);
-      setActiveMapQuery("");
-      setMessages(initialMessages);
+    if (url.searchParams.has("agent")) {
+      url.searchParams.delete("agent");
+      window.history.replaceState({}, document.title, `${url.pathname}${url.search}`);
     }
+    setActiveAgent("teller");
   }, [histories, isAuthLoading, isMounted]);
 
   // Persist active history whenever messages change
@@ -1339,10 +1242,7 @@ export default function ChatWindow() {
   function switchMode(mode: AgentMode) {
     setIsModeMenuOpen(false);
     if (mode === activeAgent) return;
-
-    const modeHistory = histories.find((history) => (
-      (history.agent === "cyber" || history.agent === "maps" ? history.agent : "teller") === mode
-    ));
+    const modeHistory = histories.find((history) => (history.agent === "teller")) ?? histories.find((history) => !history.agent);
     if (!modeHistory) {
       createNewChat(mode);
       return;
@@ -1370,7 +1270,6 @@ export default function ChatWindow() {
       id,
       title: "New chat",
       agent,
-      ...(agent === "maps" ? { mapQuery: "" } : {}),
       messages: initialMessages,
       updatedAt: Date.now(),
     };
@@ -1397,7 +1296,7 @@ export default function ChatWindow() {
       // if deleted active, switch to first or create new
       if (id === activeHistoryId) {
         const nextModeHistory = next.find((history) => (
-          (history.agent === "cyber" || history.agent === "maps" ? history.agent : "teller") === activeAgent
+          (history.agent === "teller" || !history.agent)
         ));
         if (nextModeHistory) {
           selectHistory(nextModeHistory.id);
@@ -1415,7 +1314,6 @@ export default function ChatWindow() {
             id: newId,
             title: "New chat",
             agent: activeAgent,
-            ...(activeAgent === "maps" ? { mapQuery: "" } : {}),
             messages: initialMessages,
             updatedAt: Date.now(),
           };
@@ -1433,7 +1331,7 @@ export default function ChatWindow() {
     const h = histories.find((x) => x.id === id);
     if (!h) return;
     selectHistory(id);
-    setActiveAgent(h.agent === "cyber" || h.agent === "maps" ? h.agent : "teller");
+    setActiveAgent("teller");
     setActiveMapQuery(typeof h.mapQuery === "string" ? h.mapQuery : "");
     setMessages(h.messages);
     setIsSidebarOpen(false);
@@ -1739,72 +1637,15 @@ export default function ChatWindow() {
       updateHistoryMessages(
         requestHistoryId,
         updatedMessages,
-        requestAgent === "maps" && !getExplicitMemoryRequest(userMessage.content)
-          ? { agent: requestAgent, mapQuery: userMessage.content, mapEmbedUrl: null }
-          : { agent: requestAgent },
+        { agent: "teller" },
       );
     }
     setPendingFile(null);
     setIsModeMenuOpen(false);
     const isMemoryRequest = Boolean(getExplicitMemoryRequest(userMessage.content));
-    if (requestAgent === "maps" && !isMemoryRequest) {
-      setActiveMapQuery(userMessage.content);
-    }
 
     let generatedImageAssistantMessage: Message | null = null;
     try {
-      if (requestAgent === "cyber") {
-        if (requestFile) throw new Error("CyberMail currently works with Gmail and Calendar, not file attachments. Remove the attachment and try again.");
-        if (
-          requestThinkMode &&
-          monthlyChatCount + THINK_MODE_USAGE_COST > usageLimit &&
-          !isMemoryRequest
-        ) {
-          throw new Error(thinkUsageLimitMessage);
-        }
-        const token = isAuthenticated ? await getAccessTokenSilently() : null;
-        const response = await fetch("/api/cyber-agent", {
-          method: "POST",
-          signal: requestController.signal,
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            thinkMode: requestThinkMode,
-            messages: updatedMessages.map(({ role, content }) => ({ role, content })),
-          }),
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "CyberMail could not complete that request.");
-        if (Number.isInteger(data.usageCount)) setMonthlyChatCount(data.usageCount);
-        const assistantMessage: Message = {
-          role: "assistant",
-          content: typeof data.reply === "string" ? data.reply : "CyberMail completed the request.",
-          createdAt: Date.now(),
-          ...(isComposioPendingAction(data.pendingAction)
-            ? { pendingAction: data.pendingAction }
-            : isCyberPendingAction(data.pendingAction)
-              ? { pendingAction: data.pendingAction }
-              : {}),
-        };
-        const nextMessages = [...updatedMessages, assistantMessage];
-        if (activeHistoryIdRef.current === requestHistoryId) setMessages(nextMessages);
-        updateHistoryMessages(requestHistoryId, nextMessages, { agent: "cyber" });
-        return;
-      }
-      if (requestAgent === "maps" && requestFile) {
-        throw new Error("CyberMaps works with locations and directions, not file attachments. Remove the attachment and try again.");
-      }
-      if (
-        requestAgent === "maps" &&
-        requestThinkMode &&
-        monthlyChatCount + THINK_MODE_USAGE_COST > usageLimit &&
-        !isMemoryRequest
-      ) {
-        throw new Error(thinkUsageLimitMessage);
-      }
-
       const hasImageUpload = Boolean(requestFile?.type.startsWith("image/"));
       const currentVisualDirection = extractVisualDetails(userMessage.content);
       const previousAssistantVisualDirection = updatedMessages
@@ -2102,10 +1943,7 @@ export default function ChatWindow() {
         const nextMessages = [...updatedMessages, assistantMessage];
         if (activeHistoryIdRef.current === requestHistoryId) setMessages(nextMessages);
         updateHistoryMessages(requestHistoryId, nextMessages, {
-          agent: requestAgent,
-          ...(requestAgent === "maps" && isGoogleMapsEmbedUrl(data.mapEmbedUrl)
-            ? { mapEmbedUrl: data.mapEmbedUrl }
-            : {}),
+          agent: "teller",
         });
       } else {
         const nextMessages: Message[] = [
@@ -2159,110 +1997,6 @@ export default function ChatWindow() {
         delete next[requestHistoryId];
         return next;
       });
-    }
-  }
-
-  async function connectGoogleAccount() {
-    setGoogleConnectionBusy(true);
-    setGoogleConnectionError("");
-    try {
-      const token = await getAccessTokenSilently();
-      const response = await fetch("/api/google/connect", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await response.json();
-      if (!response.ok || typeof data.authorizationUrl !== "string") {
-        throw new Error(data.error || "Could not start Google account connection.");
-      }
-      window.location.assign(data.authorizationUrl);
-    } catch (error) {
-      setGoogleConnectionError(getErrorMessage(error));
-      setGoogleConnectionBusy(false);
-    }
-  }
-
-  async function disconnectGoogleAccount() {
-    setGoogleConnectionBusy(true);
-    setGoogleConnectionError("");
-    try {
-      const token = await getAccessTokenSilently();
-      const response = await fetch("/api/google/connect", {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not disconnect Google.");
-      setGoogleConnection({ configured: true, connected: false, email: null });
-      setGoogleConnectionNotice("Google Calendar disconnected.");
-    } catch (error) {
-      setGoogleConnectionError(getErrorMessage(error));
-    } finally {
-      setGoogleConnectionBusy(false);
-    }
-  }
-
-  async function confirmCyberAction(messageIndex: number) {
-    const action = messages[messageIndex]?.pendingAction;
-    if (!action || action.type === "composio.multi_execute") return;
-    setConfirmingActionId(action.id);
-    try {
-      const token = await getAccessTokenSilently();
-      const response = await fetch("/api/cyber-agent/confirm", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ actionId: action.id }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not complete the confirmed action.");
-      const resultMessage = `${data.message || "Google action completed."}${data.link ? `\n\n[Open in Google](${data.link})` : ""}`;
-      const resultAssistantMessage: Message = {
-        role: "assistant",
-        content: resultMessage,
-        createdAt: Date.now(),
-      };
-      setMessages((current) => {
-        const actionIndex = current.findIndex((message) => message.pendingAction?.id === action.id);
-        return current.flatMap((message, index) => {
-        if (index !== actionIndex) return [message];
-        return [
-          { ...message, pendingAction: undefined },
-          resultAssistantMessage,
-        ];
-        });
-      });
-      if (activeHistoryId) {
-        setHistories((previous) => previous.map((history) => (
-          history.id === activeHistoryId
-            ? {
-                ...history,
-                messages: history.messages.flatMap((message) => (
-                  message.pendingAction?.id !== action.id
-                    ? [message]
-                    : [{ ...message, pendingAction: undefined }, resultAssistantMessage]
-                )),
-                updatedAt: Date.now(),
-              }
-            : history
-        )));
-      }
-    } catch (error) {
-      const resultMessage = `The confirmed action could not be completed: ${getErrorMessage(error)}`;
-      const resultAssistantMessage: Message = {
-        role: "assistant",
-        content: resultMessage,
-        createdAt: Date.now(),
-      };
-      setMessages((current) => current.flatMap((message) => (
-        message.pendingAction?.id === action.id
-          ? [{ ...message, pendingAction: undefined }, resultAssistantMessage]
-          : [message]
-      )));
-    } finally {
-      setConfirmingActionId(null);
     }
   }
 
@@ -2340,11 +2074,7 @@ export default function ChatWindow() {
   }
 
   function confirmPendingAction(messageIndex: number) {
-    if (messages[messageIndex]?.pendingAction?.type === "composio.multi_execute") {
-      void confirmComposioAction(messageIndex);
-    } else {
-      void confirmCyberAction(messageIndex);
-    }
+    void confirmComposioAction(messageIndex);
   }
 
   async function startVoiceInput() {
@@ -2655,19 +2385,10 @@ export default function ChatWindow() {
   }
 
   const modeHistories = histories.filter((history) => (
-    (history.agent === "cyber" || history.agent === "maps" ? history.agent : "teller") === activeAgent
+    history.agent === "teller" || !history.agent
   ));
-  const activeMapEmbedUrl = histories.find((history) => history.id === activeHistoryId)?.mapEmbedUrl;
-  const activeAgentName = activeAgent === "cyber"
-    ? "CyberMail"
-    : activeAgent === "maps"
-      ? "CyberMaps"
-      : "Grope";
-  const ActiveAgentIcon = activeAgent === "cyber"
-    ? Mail
-    : activeAgent === "maps"
-      ? MapPinned
-      : Sparkles;
+  const activeAgentName = "Grope";
+  const ActiveAgentIcon = Sparkles;
   const normalizedHistorySearchQuery = historySearchQuery.trim().toLocaleLowerCase();
   const matchingModeHistories = modeHistories.filter((history) => (
     !normalizedHistorySearchQuery ||
@@ -2914,24 +2635,15 @@ export default function ChatWindow() {
                   <PanelLeftOpen size={20} aria-hidden="true" />
                 </button>
               )}
-              {activeAgent !== "teller" && (
-                <>
-                  {activeAgent === "cyber" ? (
-                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-500/15 text-violet-200">
-                      <Mail size={18} aria-hidden="true" />
-                    </span>
-                  ) : (
-                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 text-sky-200">
-                      <MapPinned size={18} aria-hidden="true" />
-                    </span>
-                  )}
-                  <div className="leading-tight">
-                    <div className="text-sm font-semibold">{activeAgent === "cyber" ? "CyberMail" : "CyberMaps"}</div>
-                    {activeAgent === "cyber" && <div className="text-xs text-neutral-400">Google Workspace assistant</div>}
-                    {activeAgent === "maps" && <div className="text-xs text-neutral-400">Directions & interactive maps</div>}
-                  </div>
-                </>
-              )}
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 text-sky-200">
+                <Sparkles size={18} aria-hidden="true" />
+              </span>
+              <div className="leading-tight">
+                <div className="text-sm font-semibold">Grope</div>
+                <div className="text-xs text-neutral-400">
+                  {hasSession ? "Powerful AI assistance" : "AI assistance"}
+                </div>
+              </div>
             </div>
             <div className="flex items-center gap-2">
               {hasSession && planName === "Free" && (
@@ -3328,159 +3040,7 @@ export default function ChatWindow() {
         ) : (
           <>
         <div ref={messagesScrollRef} className="min-h-0 flex-1 overflow-y-auto p-4 modern-scroll">
-          <div className={`mx-auto min-w-0 space-y-4 ${activeAgent === "maps" ? "max-w-5xl" : "max-w-3xl"} ${isThinking ? "pb-[70vh]" : ""}`}>
-            {activeAgent === "maps" && (
-              <section className="overflow-hidden rounded-2xl border border-sky-500/20 bg-sky-500/[0.04]">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-800 px-4 py-3">
-                  <div>
-                    <h2 className="flex items-center gap-2 font-semibold text-white">
-                      <MapPinned size={17} className="text-sky-300" aria-hidden="true" />
-                      CyberMaps live map
-                    </h2>
-                    <p className="mt-1 text-xs text-neutral-400">
-                      {activeMapQuery
-                        ? parseMapRequest(activeMapQuery).origin
-                          ? `${parseMapRequest(activeMapQuery).origin} to ${parseMapRequest(activeMapQuery).destination}`
-                          : parseMapRequest(activeMapQuery).destination
-                        : "Ask for a place or directions to load the map."}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={openTools}
-                      disabled={!hasSession}
-                      className="rounded-lg border border-neutral-700 px-3 py-2 text-xs text-neutral-200 transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
-                      title={hasSession ? "Connect Google Maps from Tools" : "Sign in to manage app connectors"}
-                    >
-                      Manage Maps add-on
-                    </button>
-                    {activeMapQuery && (
-                      <a
-                        href={getGoogleMapsLink(activeMapQuery)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="rounded-lg border border-neutral-700 px-3 py-2 text-xs text-neutral-200 transition hover:bg-neutral-800"
-                      >
-                        Open in Google Maps
-                      </a>
-                    )}
-                  </div>
-                </div>
-                {activeMapQuery && (
-                  isGoogleMapsEmbedUrl(activeMapEmbedUrl) || GOOGLE_MAPS_EMBED_API_KEY
-                ) ? (
-                  <iframe
-                    key={`${activeHistoryId || "new"}-${activeMapQuery}-${activeMapEmbedUrl || ""}`}
-                    title={`Interactive map for ${parseMapRequest(activeMapQuery).destination}`}
-                    src={isGoogleMapsEmbedUrl(activeMapEmbedUrl)
-                      ? activeMapEmbedUrl
-                      : getMapEmbedUrl(activeMapQuery, GOOGLE_MAPS_EMBED_API_KEY)}
-                    className="h-[min(55vh,480px)] min-h-[300px] w-full border-0 bg-neutral-900"
-                    loading="lazy"
-                    allowFullScreen
-                    referrerPolicy="strict-origin-when-cross-origin"
-                  />
-                ) : (
-                  <div className="flex min-h-[300px] flex-col items-center justify-center gap-3 px-6 py-10 text-center">
-                    <MapPinned size={34} className="text-sky-300" aria-hidden="true" />
-                    <p className="max-w-xl text-sm text-neutral-300">
-                      {activeMapQuery
-                        ? "Add NEXT_PUBLIC_GOOGLE_MAPS_EMBED_API_KEY to .env.local and enable the Maps Embed API in Google Cloud to show the live map here. Connect the Google Maps add-on from Tools to let CyberMaps look up places and directions."
-                        : "Try “directions from Cape Town Station to Table Mountain” or search for a place. Connect Google Maps from Tools to enable map lookups in chat."}
-                    </p>
-                    {activeMapQuery && (
-                      <a
-                        href={getGoogleMapsLink(activeMapQuery)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="rounded-lg bg-white px-4 py-2 text-sm font-medium text-neutral-950 hover:bg-neutral-200"
-                      >
-                        View this in Google Maps
-                      </a>
-                    )}
-                  </div>
-                )}
-              </section>
-            )}
-            {activeAgent === "cyber" && (
-              <section className="rounded-2xl border border-violet-500/20 bg-violet-500/[0.06] p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <h2 className="flex items-center gap-2 font-semibold text-white">
-                      <Mail size={17} className="text-violet-300" aria-hidden="true" />
-                      CyberMail
-                    </h2>
-                    <p className="mt-1 text-sm text-neutral-300">
-                      Search Gmail through Composio and review Google Calendar. Drafts and new events always wait for your confirmation.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={openTools}
-                      disabled={!hasSession}
-                      className="rounded-lg border border-neutral-700 px-3 py-2 text-sm text-neutral-200 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      Manage Gmail add-on
-                    </button>
-                    {googleConnection?.connected && hasSession ? (
-                      <button
-                        type="button"
-                        onClick={() => void disconnectGoogleAccount()}
-                        disabled={googleConnectionBusy}
-                        className="rounded-lg border border-neutral-700 px-3 py-2 text-sm text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
-                      >
-                        {googleConnectionBusy ? "Disconnecting..." : "Disconnect Calendar"}
-                      </button>
-                    ) : hasSession && googleConnection?.configured ? (
-                      <button
-                        type="button"
-                        onClick={() => void connectGoogleAccount()}
-                        disabled={googleConnectionBusy}
-                        className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-neutral-950 hover:bg-neutral-200 disabled:opacity-50"
-                      >
-                        {googleConnectionBusy ? "Connecting..." : "Connect Calendar"}
-                      </button>
-                    ) : !hasSession ? (
-                      <button
-                        type="button"
-                        onClick={() => loginWithRedirect()}
-                        className="rounded-lg bg-white px-4 py-2 text-sm font-semibold text-neutral-950 hover:bg-neutral-200"
-                      >
-                        Log in to connect
-                      </button>
-                    ) : googleConnection && !googleConnection.configured ? (
-                      <span className="rounded-lg border border-amber-500/30 px-3 py-2 text-xs text-amber-200">
-                        Calendar setup required
-                      </span>
-                    ) : (
-                      <span className="flex items-center gap-2 px-2 py-2 text-sm text-neutral-400" role="status">
-                        <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
-                        Checking Google connection...
-                      </span>
-                    )}
-                  </div>
-                </div>
-                {googleConnection?.connected && (
-                  <div className="mt-3 flex items-center gap-2 text-sm text-emerald-300">
-                    <Check size={16} aria-hidden="true" />
-                    Calendar connected as {googleConnection.email}
-                  </div>
-                )}
-                {!googleConnection?.configured && hasSession && googleConnection && (
-                  <p className="mt-3 text-xs leading-5 text-neutral-400">
-                    Configure the server-side Google OAuth settings and enable the Calendar API. Connect Gmail separately with the add-on manager.
-                  </p>
-                )}
-                <div className="mt-3 flex flex-wrap gap-3 text-xs text-neutral-400">
-                  <span className="inline-flex items-center gap-1.5"><Mail size={13} aria-hidden="true" /> Gmail via Composio</span>
-                  <span className="inline-flex items-center gap-1.5"><CalendarDays size={13} aria-hidden="true" /> Calendar read & create</span>
-                </div>
-                {googleConnectionError && <p className="mt-3 text-sm text-rose-300" role="alert">{googleConnectionError}</p>}
-                {googleConnectionNotice && <p className="mt-2 text-sm text-emerald-300" role="status">{googleConnectionNotice}</p>}
-              </section>
-            )}
+          <div className={`mx-auto min-w-0 max-w-3xl space-y-4 ${isThinking ? "pb-[70vh]" : ""}`}>
             {messages.map((message, index) => (
               message.role === "user" && message.file ? null :
               <div
@@ -3635,39 +3195,18 @@ export default function ChatWindow() {
                   {message.pendingAction && (
                     <div className="mt-4 rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-sm">
                       <p className="font-medium text-amber-100">
-                        {message.pendingAction.type === "composio.multi_execute"
-                          ? "Run these connected-app actions?"
-                          : message.pendingAction.type === "gmail.create_draft"
-                            ? "Create this Gmail draft?"
-                            : "Add this calendar event?"}
+                        Run these connected-app actions?
                       </p>
-                      {message.pendingAction.type === "composio.multi_execute" ? (
-                        <ul className="mt-2 space-y-3 text-neutral-300">
-                          {message.pendingAction.actions.map((action, actionIndex) => (
-                            <li key={`${action.toolSlug}-${actionIndex}`} className="rounded-md bg-neutral-900/70 p-2">
-                              <p className="text-xs font-medium text-neutral-200">{action.description}</p>
-                              <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-4 text-neutral-400">
-                                {JSON.stringify(action.arguments, null, 2)}
-                              </pre>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : message.pendingAction.type === "gmail.create_draft" ? (
-                        <dl className="mt-2 space-y-1 text-neutral-300">
-                          <div><dt className="inline text-neutral-500">To: </dt><dd className="inline">{String(message.pendingAction.arguments.to || "")}</dd></div>
-                          <div><dt className="inline text-neutral-500">Subject: </dt><dd className="inline">{String(message.pendingAction.arguments.subject || "")}</dd></div>
-                          <dd className="mt-2 whitespace-pre-wrap text-xs leading-5 text-neutral-400">{String(message.pendingAction.arguments.body || "")}</dd>
-                        </dl>
-                      ) : (
-                        <dl className="mt-2 space-y-1 text-neutral-300">
-                          <div><dt className="inline text-neutral-500">Event: </dt><dd className="inline">{String(message.pendingAction.arguments.summary || "")}</dd></div>
-                          <div><dt className="inline text-neutral-500">Starts: </dt><dd className="inline">{String(message.pendingAction.arguments.start || "")}</dd></div>
-                          <div><dt className="inline text-neutral-500">Ends: </dt><dd className="inline">{String(message.pendingAction.arguments.end || "")}</dd></div>
-                          {typeof message.pendingAction.arguments.description === "string" && (
-                            <dd className="mt-2 text-xs leading-5 text-neutral-400">{message.pendingAction.arguments.description}</dd>
-                          )}
-                        </dl>
-                      )}
+                      <ul className="mt-2 space-y-3 text-neutral-300">
+                        {message.pendingAction.actions.map((action, actionIndex) => (
+                          <li key={`${action.toolSlug}-${actionIndex}`} className="rounded-md bg-neutral-900/70 p-2">
+                            <p className="text-xs font-medium text-neutral-200">{action.description}</p>
+                            <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-4 text-neutral-400">
+                              {JSON.stringify(action.arguments, null, 2)}
+                            </pre>
+                          </li>
+                        ))}
+                      </ul>
                       <div className="mt-3 flex gap-2">
                         <button
                           type="button"
@@ -3766,11 +3305,7 @@ export default function ChatWindow() {
                 role="status"
                 aria-label={isGeneratingImage
                   ? "Creating your image"
-                  : activeAgent === "cyber"
-                    ? "CyberMail is working"
-                    : activeAgent === "maps"
-                      ? "CyberMaps is working"
-                      : "Grope is thinking"}
+                  : "Grope is thinking"}
               >
                 {isGeneratingImage ? (
                   <span className="pixel-loader pixel-loader--large" aria-hidden="true">
@@ -3779,13 +3314,7 @@ export default function ChatWindow() {
                     ))}
                   </span>
                 ) : (
-                  activeAgent === "teller" ? (
-                    <NeutronStarLoader />
-                  ) : activeAgent === "cyber" ? (
-                    "CyberMail is working..."
-                  ) : (
-                    "CyberMaps is working..."
-                  )
+                  <NeutronStarLoader />
                 )}
               </div>
             )}
@@ -3813,47 +3342,9 @@ export default function ChatWindow() {
                 )}
                 <div className="flex min-w-0 items-end gap-2">
                 <div className="relative order-2 shrink-0 self-center">
-                  <button
-                    type="button"
-                    onClick={() => setIsModeMenuOpen((open) => !open)}
-                    disabled={loading || isRecording || isTranscribing}
-                    className="flex h-10 items-center gap-2 rounded-full border border-neutral-700 px-3 text-xs font-medium text-neutral-200 transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
-                    aria-label={`Mode: ${activeAgent === "cyber" ? "CyberMail" : activeAgent === "maps" ? "CyberMaps" : "Grope"}`}
-                    aria-haspopup="menu"
-                    aria-expanded={isModeMenuOpen}
-                  >
-                    <span className="max-w-32 truncate font-bold text-white">
-                      {activeAgent === "cyber" ? "CyberMail" : activeAgent === "maps" ? "CyberMaps" : "Grope"}
-                    </span>
-                    <span aria-hidden="true">▾</span>
-                  </button>
-                  {isModeMenuOpen && (
-                    <div className="absolute bottom-12 left-0 z-30 w-56 rounded-xl border border-neutral-700 bg-neutral-900 p-1 shadow-xl" role="menu" aria-label="Choose chat mode">
-                      {([
-                        { id: "teller", label: "Grope", description: "General chat" },
-                        { id: "cyber", label: "CyberMail", description: "Gmail & Calendar" },
-                        { id: "maps", label: "CyberMaps", description: "Directions & live map" },
-                      ] as const).map((mode) => (
-                        <button
-                          key={mode.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={activeAgent === mode.id}
-                          disabled={loading || isRecording || isTranscribing}
-                          onClick={() => switchMode(mode.id)}
-                          className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50 ${
-                            activeAgent === mode.id ? "bg-neutral-800 text-white" : "text-neutral-300"
-                          }`}
-                        >
-                          <span>
-                            <span className="block text-sm font-bold">{mode.label}</span>
-                            <span className="block text-xs text-neutral-500">{mode.description}</span>
-                          </span>
-                          {activeAgent === mode.id && <Check size={16} aria-hidden="true" />}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <span className="flex h-10 items-center rounded-full border border-neutral-700 px-3 text-xs font-bold text-white">
+                    Grope
+                  </span>
                 </div>
                 <div className="relative order-1 shrink-0 self-center">
                   <input
@@ -3922,7 +3413,7 @@ export default function ChatWindow() {
                     ref={promptInputRef}
                     rows={1}
                     className="order-3 max-h-[45vh] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-2 py-3 text-sm leading-5 text-white outline-none placeholder:text-neutral-500"
-                    placeholder={activeAgent === "cyber" ? "Ask CyberMail about Gmail or your calendar..." : activeAgent === "maps" ? "Search for a place or ask for directions..." : "Ask Grope anything..."}
+                    placeholder="Ask Grope anything..."
                     value={input}
                     disabled={loading}
                     onChange={(e) => setInput(e.target.value)}
@@ -3932,7 +3423,7 @@ export default function ChatWindow() {
                         void sendMessage();
                       }
                     }}
-                    aria-label={`Message ${activeAgent === "cyber" ? "CyberMail" : activeAgent === "maps" ? "CyberMaps" : "Teller"}`}
+                    aria-label="Message Grope"
                   />
                 )}
 

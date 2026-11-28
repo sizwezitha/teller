@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUserId } from "@/lib/auth0-auth";
 import { getUserGeneratedImages } from "@/lib/postgres";
+import { LOCAL_TEST_USER_ID } from "@/lib/local-test-auth";
 
 export const runtime = "nodejs";
 
@@ -9,6 +10,9 @@ const PAGE_SIZE = 8;
 export async function GET(request: Request) {
   const userId = await getAuthenticatedUserId(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (userId === LOCAL_TEST_USER_ID) {
+    return NextResponse.json({ images: [], hasMore: false });
+  }
 
   const requestedOffset = Number(new URL(request.url).searchParams.get("offset") || 0);
   if (!Number.isSafeInteger(requestedOffset) || requestedOffset < 0) {

@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUserId } from "@/lib/auth0-auth";
 import { saveUserUsage } from "@/lib/postgres";
+import { LOCAL_TEST_USER_ID } from "@/lib/local-test-auth";
 
 export async function POST(request: Request) {
   const userId = await getAuthenticatedUserId(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (userId === LOCAL_TEST_USER_ID) return NextResponse.json({ ok: true });
 
   try {
     const { usageCount } = await request.json();

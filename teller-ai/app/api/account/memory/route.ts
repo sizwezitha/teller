@@ -7,12 +7,14 @@ import {
   getUserMemories,
 } from "@/lib/postgres";
 import { MAX_USER_MEMORY_CHARS } from "@/lib/user-memory";
+import { LOCAL_TEST_USER_ID } from "@/lib/local-test-auth";
 
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
   const userId = await getAuthenticatedUserId(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (userId === LOCAL_TEST_USER_ID) return NextResponse.json({ memories: [] });
 
   try {
     return NextResponse.json({ memories: await getUserMemories(userId) });
@@ -25,6 +27,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const userId = await getAuthenticatedUserId(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (userId === LOCAL_TEST_USER_ID) return NextResponse.json({ memories: [] });
 
   let body: unknown;
   try {
@@ -67,6 +70,7 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   const userId = await getAuthenticatedUserId(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (userId === LOCAL_TEST_USER_ID) return NextResponse.json({ deleted: 0 });
 
   let body: unknown;
   try {
