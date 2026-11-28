@@ -45,6 +45,7 @@ import {
   type ComposioPendingAction,
   type ComposioSessionTool,
 } from "@/lib/composio";
+import { classifyToolIntent } from "@/lib/tool-intent";
 
 export const runtime = "nodejs";
 
@@ -56,6 +57,12 @@ const QUESTION_START =
 const MAX_TOOL_CALLS_PER_REQUEST = 12;
 const MAX_TOOL_TURNS_PER_REQUEST = 8;
 const GOOGLE_MAPS_EMBED_TOOL_SLUG = "GOOGLE_MAPS_MAPS_EMBED_API";
+const COMPOSIO_META_TOOL_SLUGS = [
+  "COMPOSIO_SEARCH_TOOLS",
+  "COMPOSIO_GET_TOOL_SCHEMAS",
+  "COMPOSIO_MANAGE_CONNECTIONS",
+  "COMPOSIO_MULTI_EXECUTE_TOOL",
+];
 
 function getGoogleMapsApiKeyArgument(schema: unknown) {
   if (!isRecord(schema)) return null;
@@ -210,6 +217,62 @@ function extractAnswerChoices(content: string) {
   };
 }
 
+function getComposioCommandIntent(command: string) {
+  switch (command) {
+    case "COMPOSIO_SEARCH_TOOLS":
+      return {
+        replacement: "search connected-app actions",
+        choice: "Find the right action in my connected apps for this request.",
+      };
+    case "COMPOSIO_GET_TOOL_SCHEMAS":
+      return {
+        replacement: "check connected-app action details",
+        choice: "Show me the details and required inputs for that app action.",
+      };
+    case "COMPOSIO_MANAGE_CONNECTIONS":
+      return {
+        replacement: "manage app connections",
+        choice: "Help me connect or manage the app I want to use.",
+      };
+    case "COMPOSIO_MULTI_EXECUTE_TOOL":
+      return {
+        replacement: "run connected-app actions",
+        choice: "Continue with the connected-app action I requested.",
+      };
+    default: {
+      const readableCommand = command.replaceAll("_", " ").toLowerCase();
+      return {
+        replacement: readableCommand,
+        choice: `Use the connected-app action "${readableCommand}" for my request.`,
+      };
+    }
+  }
+}
+
+function translateComposioToolCommands(
+  content: string,
+  availableCommands: Set<string>,
+) {
+  const commandNames = [...availableCommands]
+    .filter((command) => /^[A-Z][A-Z0-9_]*$/.test(command))
+    .sort((left, right) => right.length - left.length);
+  if (commandNames.length === 0) return { reply: content, choices: [] as string[] };
+
+  const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const commandPattern = new RegExp(
+    `\\b(?:${commandNames.map(escapeRegex).join("|")})\\b`,
+    "gi",
+  );
+  const choices = new Set<string>();
+  const reply = content.replace(commandPattern, (match) => {
+    const intent = getComposioCommandIntent(match.toUpperCase());
+    choices.add(intent.choice);
+    return intent.replacement;
+  });
+
+  return { reply, choices: [...choices].slice(0, 3) };
+}
+
 function extractResearchSites(value: unknown) {
   const sites = new Set<string>();
   const visit = (item: unknown, depth = 0) => {
@@ -338,9 +401,55 @@ async function runParallelResearch(
   onSites: (sites: string[]) => void,
   signal: AbortSignal,
 ) {
-  const parallelSession = await initializeParallelMcp(signal);
-  const parallelTools = buildParallelOpenAITools(await listParallelTools(parallelSession, signal));
-  const composioSessionId = userId && isComposioConfigured()
+  const latestUserMessage = [...messages].reverse().find((message) => message.role === "user");
+  const toolIntent = await classifyToolIntent(
+    typeof latestUserMessage?.content === "string" ? latestUserMessage.content : "",
+  );
+  const needsParallelTools =
+    toolIntent === "PARALLEL_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO";
+  const needsComposioTools =
+    toolIntent === "COMPOSIO_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO";
+
+  if (toolIntent === "CHAT_ONLY") {
+    const response = await callTellerAI(
+      messages.map((message) => ({
+        role: message.role,
+        content: typeof message.content === "string" ? message.content : "",
+      })),
+      {
+        country,
+        userName,
+        userMemory,
+        thinkMode,
+        maxTokens: thinkMode ? thinkOutputTokenLimit : undefined,
+        signal,
+        systemPrompt: [
+          generatedImageHandled
+            ? "The app has already generated the requested image. Do not generate or edit another image."
+            : "",
+          ANSWER_CHOICES_PROMPT,
+        ].filter(Boolean).join(" "),
+      },
+    );
+    const translatedReply = translateComposioToolCommands(
+      response,
+      new Set(COMPOSIO_META_TOOL_SLUGS),
+    );
+    return {
+      reply: translatedReply.reply,
+      commandChoices: translatedReply.choices,
+      imageSearchResults: [] as ParallelImageSearchResult[],
+      googleMapsEmbedUrl: null,
+    };
+  }
+
+  const parallelSession = needsParallelTools
+    ? await initializeParallelMcp(signal)
+    : null;
+  const parallelTools = parallelSession
+    ? buildParallelOpenAITools(await listParallelTools(parallelSession, signal))
+    : [];
+  const composioSessionId = needsComposioTools && userId && isComposioConfigured()
     ? await createComposioChatSession(userId)
     : null;
   const composioTools: ComposioSessionTool[] = composioSessionId
@@ -584,6 +693,7 @@ async function runParallelResearch(
                 type: "composio.multi_execute" as const,
                 actions,
               },
+              commandChoices: [] as string[],
               imageSearchResults,
             };
           }
@@ -653,6 +763,9 @@ async function runParallelResearch(
         toolArguments.mode = "fast";
       }
       if (toolName === "web_fetch") publishSites(toolArguments.url);
+      if (!parallelSession) {
+        throw new ParallelMcpError("Parallel MCP is not available for this chat.");
+      }
       const result = await callParallelTool(parallelSession, toolName, toolArguments, signal);
       if (toolName === "web_search" || toolName === "web_research") publishSites(result);
       if (toolName === "image_search") {
@@ -677,7 +790,17 @@ async function runParallelResearch(
   if (reply === null) {
     throw new Error("Teller AI could not fit this request within the available credits.");
   }
-  return { reply, imageSearchResults, googleMapsEmbedUrl };
+  const translatedReply = translateComposioToolCommands(reply, new Set([
+    ...COMPOSIO_META_TOOL_SLUGS,
+    ...composioToolSlugs,
+    ...discoveredComposioTools,
+  ]));
+  return {
+    reply: translatedReply.reply,
+    commandChoices: translatedReply.choices,
+    imageSearchResults,
+    googleMapsEmbedUrl,
+  };
 }
 
 function getChatStreamErrorMessage(error: unknown) {
@@ -746,12 +869,13 @@ function createResearchResponse(
           return;
         }
         const { reply: answer, choices } = extractAnswerChoices(result.reply);
+        const allChoices = [...new Set([...result.commandChoices, ...choices])].slice(0, 3);
         send({
           type: "complete",
           payload: {
             reply: answer,
             usageCount,
-            ...(choices.length > 0 ? { choices } : {}),
+            ...(allChoices.length > 0 ? { choices: allChoices } : {}),
             ...(result.imageSearchResults.length > 0
               ? { imageSearchResults: result.imageSearchResults }
               : {}),
