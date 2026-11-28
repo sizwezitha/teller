@@ -4,7 +4,7 @@ import {
   isCloudflareImageGenerationConfigured,
 } from "@/lib/cloudflare-image";
 import { MAX_IMAGE_BYTES, parseImageDataUrl } from "@/lib/image-input";
-import { getAuthenticatedUserId } from "@/lib/auth0-auth";
+import { getAuthenticatedUser } from "@/lib/auth0-auth";
 import {
   getCurrentUsageDate,
   getUserGeneratedImage,
@@ -13,7 +13,8 @@ import {
   saveUserChatMedia,
   getUserAccountData,
 } from "@/lib/postgres";
-import { getPlanKey, plans } from "@/lib/plans";
+import { plans } from "@/lib/plans";
+import { getVoicePromptManagerPlanKey } from "@/lib/voice-prompt-access";
 import { LOCAL_TEST_USER_ID } from "@/lib/local-test-auth";
 
 export const runtime = "nodejs";
@@ -39,7 +40,8 @@ const resolutions = new Set([
 export async function POST(request: Request) {
   let imageReservation: { userId: string; usageDate: string } | null = null;
   try {
-    const userId = await getAuthenticatedUserId(request);
+    const identity = await getAuthenticatedUser(request);
+    const userId = identity?.sub ?? null;
     if (!userId) {
       return NextResponse.json({ error: "Log in to generate and save images." }, { status: 401 });
     }
@@ -107,9 +109,14 @@ export async function POST(request: Request) {
       );
     }
 
-    const planKey = userId === LOCAL_TEST_USER_ID
+    const storedPlanKey = userId === LOCAL_TEST_USER_ID
       ? "free"
-      : getPlanKey((await getUserAccountData(userId)).planKey) || "free";
+      : (await getUserAccountData(userId)).planKey;
+    const planKey = getVoicePromptManagerPlanKey(
+      storedPlanKey,
+      identity?.email,
+      identity?.email_verified,
+    );
     const plan = plans[planKey];
     const usageDate = getCurrentUsageDate();
     const imageGenerationCount = userId === LOCAL_TEST_USER_ID

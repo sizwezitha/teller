@@ -55,7 +55,11 @@ export function getPlanKey(value: unknown): PlanKey | null {
   return typeof value === "string" && value in plans ? (value as PlanKey) : null;
 }
 
-export function getThinkOutputTokenLimit(value: unknown) {
+export function getThinkOutputTokenLimit(
+  value: unknown,
+  maximumTokens = plans["business-monthly"].thinkOutputTokenLimit,
+) {
   const planKey = getPlanKey(value) || "free";
-  return plans[planKey].thinkOutputTokenLimit;
+  const maximumPlanTokens = plans["business-monthly"].thinkOutputTokenLimit;
+  return Math.floor(maximumTokens * plans[planKey].thinkOutputTokenLimit / maximumPlanTokens);
 }

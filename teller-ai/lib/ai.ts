@@ -54,6 +54,7 @@ const MAX_MESSAGE_CHARS = 12_000;
 const MAX_TOTAL_MESSAGE_CHARS = 90_000;
 const MAX_ALLOWED_OUTPUT_TOKENS = 2_048;
 const MAX_THINK_MODE_OUTPUT_TOKENS = 8_192;
+const DEFAULT_MAX_OUTPUT_TOKENS = 2_048;
 
 export type TellerToolCall = {
   id: string;
@@ -66,14 +67,17 @@ export type TellerAIMessage = {
   tool_calls?: TellerToolCall[];
 };
 
-function getMaxTokens(requestedTokens?: number, thinkMode = false) {
+export function getConfiguredMaxThinkOutputTokens() {
   const configuredTokens = Number.parseInt(process.env.AI_MAX_TOKENS || "2048", 10);
-  const defaultTokens = Number.isFinite(configuredTokens) ? configuredTokens : 2048;
-  const maximumTokens = thinkMode ? MAX_THINK_MODE_OUTPUT_TOKENS : MAX_ALLOWED_OUTPUT_TOKENS;
-  const tokens = requestedTokens ?? (
-    thinkMode ? Math.max(defaultTokens, MAX_THINK_MODE_OUTPUT_TOKENS) : defaultTokens
-  );
-  return Math.min(maximumTokens, Math.max(16, tokens));
+  const maximumTokens = Number.isFinite(configuredTokens) ? configuredTokens : DEFAULT_MAX_OUTPUT_TOKENS;
+  return Math.min(MAX_THINK_MODE_OUTPUT_TOKENS, Math.max(1, maximumTokens));
+}
+
+function getMaxTokens(requestedTokens?: number, thinkMode = false) {
+  const defaultTokens = getConfiguredMaxThinkOutputTokens();
+  const maximumTokens = thinkMode ? defaultTokens : MAX_ALLOWED_OUTPUT_TOKENS;
+  const tokens = requestedTokens ?? defaultTokens;
+  return Math.min(maximumTokens, Math.max(thinkMode ? 1 : 16, tokens));
 }
 
 export function getAffordableOutputTokens(error: unknown) {

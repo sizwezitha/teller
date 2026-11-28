@@ -3,13 +3,14 @@ import {
   callTellerAI,
   callTellerAIWithTools,
   getAffordableOutputTokens,
+  getConfiguredMaxThinkOutputTokens,
   isPromptTokenLimitError,
   type TellerToolCall,
 } from "@/lib/ai";
 import { hasNvidiaChatProvider } from "@/lib/nvidia-chat";
 import { getNvidiaComposioDiscoveryModel } from "@/lib/nvidia-ai";
 import { analyzeImageWithNvidia } from "@/lib/nvidia-image";
-import { getAuthenticatedUserId } from "@/lib/auth0-auth";
+import { getAuthenticatedUser } from "@/lib/auth0-auth";
 import {
   addUserMemory,
   createComposioPendingAction,
@@ -21,6 +22,7 @@ import {
 import { LOCAL_TEST_USER_ID } from "@/lib/local-test-auth";
 import { COUNTRY_OPTIONS } from "@/lib/country-options";
 import { getThinkOutputTokenLimit, THINK_MODE_USAGE_COST } from "@/lib/plans";
+import { getVoicePromptManagerPlanKey } from "@/lib/voice-prompt-access";
 import { MAX_IMAGE_BYTES, parseImageDataUrl } from "@/lib/image-input";
 import { prepareImageForAnalysis } from "@/lib/cloudflare-image";
 import {
@@ -63,6 +65,7 @@ const COMPOSIO_META_TOOL_SLUGS = [
   "COMPOSIO_MANAGE_CONNECTIONS",
   "COMPOSIO_MULTI_EXECUTE_TOOL",
 ];
+type ChatAgent = "teller" | "maps" | "monday";
 
 function getGoogleMapsApiKeyArgument(schema: unknown) {
   if (!isRecord(schema)) return null;
@@ -391,7 +394,7 @@ function extractParallelImageResults(value: unknown): ParallelImageSearchResult[
 async function runParallelResearch(
   messages: ParallelChatMessage[],
   userId: string | null,
-  isMapsAgent: boolean,
+  agentMode: ChatAgent,
   generatedImageHandled: boolean,
   thinkMode: boolean,
   thinkOutputTokenLimit: number,
@@ -401,16 +404,20 @@ async function runParallelResearch(
   onSites: (sites: string[]) => void,
   signal: AbortSignal,
 ) {
+  const isMapsAgent = agentMode === "maps";
+  const isSpecialtyAgent = agentMode !== "teller";
   const latestUserMessage = [...messages].reverse().find((message) => message.role === "user");
   const toolIntent = await classifyToolIntent(
     typeof latestUserMessage?.content === "string" ? latestUserMessage.content : "",
   );
-  const needsParallelTools =
-    toolIntent === "PARALLEL_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO";
+  const needsParallelTools = !isSpecialtyAgent &&
+    (toolIntent === "PARALLEL_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO");
   const needsComposioTools =
-    toolIntent === "COMPOSIO_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO";
+    isSpecialtyAgent ||
+    toolIntent === "COMPOSIO_ONLY" ||
+    toolIntent === "PARALLEL_AND_COMPOSIO";
 
-  if (toolIntent === "CHAT_ONLY") {
+  if (toolIntent === "CHAT_ONLY" && !isSpecialtyAgent) {
     const response = await callTellerAI(
       messages.map((message) => ({
         role: message.role,
@@ -514,9 +521,18 @@ async function runParallelResearch(
           thinkMode,
           signal,
           systemPrompt: [
+            ...(agentMode === "maps"
+              ? [
+                  "You are CyberMaps, a location and directions specialist. Use only Google Maps actions discovered through Composio for map lookups and routes. Search for the exact Google Maps action needed, use its returned schema, and provide the map result or route clearly. Never use another app's tools. If the user is signed out and asks for a map task, politely ask them to log in; do not display a login card.",
+                ]
+              : agentMode === "monday"
+                ? [
+                    "You are the monday.com workspace specialist. Use only monday.com actions discovered through Composio to search or manage boards, items, and updates. Search for the exact monday.com action needed and use its returned schema. Never use another app's tools. If the user is signed out and asks for a monday.com task, politely ask them to log in; do not display a login card.",
+                  ]
+                : []),
             ...(isComposioDiscoveryTurn
               ? [
-                  "This is the Composio discovery pass. Use COMPOSIO_SEARCH_TOOLS to find exact connected-app actions requested by the user. For requests to create, compile, convert, or export documents or files (including DOCX, PDF, spreadsheets, and presentations), search for matching actions in the user's current Tools-page app catalog before concluding a file cannot be produced. Do not execute actions or write the final response; the NVIDIA chat model will continue after receiving your discovery results.",
+                  `This is the Composio discovery pass. Use COMPOSIO_SEARCH_TOOLS to find exact connected-app actions requested by the user${agentMode === "maps" ? " from Google Maps only" : agentMode === "monday" ? " from monday.com only" : ""}. For requests to create, compile, convert, or export documents or files (including DOCX, PDF, spreadsheets, and presentations), search for matching actions in the user's current Tools-page app catalog before concluding a file cannot be produced. Do not execute actions or write the final response; the NVIDIA chat model will continue after receiving your discovery results.`,
                 ]
               : []),
             "Treat the user's message as possibly containing several independent intents. Identify and complete every relevant part using the available Composio app tools and Parallel research tools; do not stop after handling only one part.",
@@ -537,7 +553,9 @@ async function runParallelResearch(
                 ].join(" ")
               : "Connected-app tools are unavailable until the user signs in and Composio is configured. Be transparent that the connector must be configured or authorized before you can access app data; do not claim to have completed app actions or ask the user to paste private messages solely because they are private.",
             !userId
-              ? "The user is signed out. Public Parallel tools supplied to this conversation remain available for web research, but there are no personal Composio connectors or account-scoped document/file tools. Do not claim to access private apps or create, save, export, or attach downloadable documents/files. For document requests, offer to draft the content in chat and explain that sign-in and a suitable connected app are required for file actions. Do not say that all tools are unavailable, because public research is available."
+              ? isSpecialtyAgent
+                ? "The user is signed out and no Composio tools are available. For a task that requires this agent's configured app, clearly and politely ask the user to log in before proceeding. Do not claim to access app data or complete the task, and do not display a login card. You may answer general questions that do not require the app."
+                : "The user is signed out. Public Parallel tools supplied to this conversation remain available for web research, but there are no personal Composio connectors or account-scoped document/file tools. Do not claim to access private apps or create, save, export, or attach downloadable documents/files. For document requests, offer to draft the content in chat and explain that sign-in and a suitable connected app are required for file actions. Do not say that all tools are unavailable, because public research is available."
               : !composioSessionId
                 ? "No authenticated Composio tools are available in this request. Use the supplied public Parallel tools for research, but do not claim connected-app or account-scoped document/file actions are available."
                 : "",
@@ -647,6 +665,12 @@ async function runParallelResearch(
               !isRecord(item.arguments)
             ) {
               throw new Error("Teller AI returned an invalid Composio action batch.");
+            }
+            if (
+              (agentMode === "maps" && !item.tool_slug.startsWith("GOOGLE_MAPS_")) ||
+              (agentMode === "monday" && !item.tool_slug.startsWith("MONDAY_"))
+            ) {
+              throw new Error("Specialty agents can only execute actions for their configured app.");
             }
             if (!discoveredComposioTools.has(item.tool_slug)) {
               throw new Error("Composio actions must use tools returned by search.");
@@ -820,7 +844,7 @@ function getChatStreamErrorMessage(error: unknown) {
 function createResearchResponse(
   messages: ParallelChatMessage[],
   userId: string | null,
-  isMapsAgent: boolean,
+  agentMode: ChatAgent,
   generatedImageHandled: boolean,
   thinkMode: boolean,
   thinkOutputTokenLimit: number,
@@ -842,7 +866,7 @@ function createResearchResponse(
         const result = await runParallelResearch(
           messages,
           userId,
-          isMapsAgent,
+          agentMode,
           generatedImageHandled,
           thinkMode,
           thinkOutputTokenLimit,
@@ -909,12 +933,24 @@ function createResearchResponse(
 
 export async function POST(req: Request) {
   try {
-    const isMapsAgent = false;
-    const userId = await getAuthenticatedUserId(req);
+    const identity = await getAuthenticatedUser(req);
+    const userId = identity?.sub ?? null;
     const body = await req.json();
     const { messages } = body;
+    const agentMode: ChatAgent = body.agent === "maps" || body.agent === "monday"
+      ? body.agent
+      : "teller";
+    const isMapsAgent = agentMode === "maps";
     const thinkMode = body.thinkMode === true;
-    let thinkOutputTokenLimit = getThinkOutputTokenLimit("free");
+    const initialPlanKey = getVoicePromptManagerPlanKey(
+      "free",
+      identity?.email,
+      identity?.email_verified,
+    );
+    let thinkOutputTokenLimit = getThinkOutputTokenLimit(
+      initialPlanKey,
+      getConfiguredMaxThinkOutputTokens(),
+    );
 
     if (!messages || !Array.isArray(messages)) {
       return NextResponse.json(
@@ -1013,7 +1049,12 @@ export async function POST(req: Request) {
     if (userId && userId !== LOCAL_TEST_USER_ID) {
       try {
         const profile = await getUserAccountData(userId);
-        thinkOutputTokenLimit = getThinkOutputTokenLimit(profile.planKey);
+        const planKey = getVoicePromptManagerPlanKey(
+          profile.planKey,
+          identity?.email,
+          identity?.email_verified,
+        );
+        thinkOutputTokenLimit = getThinkOutputTokenLimit(planKey, getConfiguredMaxThinkOutputTokens());
         country = COUNTRY_OPTIONS.find((option) => option.code === profile.country)?.name;
         userName = [profile.firstName, profile.surname].filter(Boolean).join(" ") || undefined;
       } catch (error) {
@@ -1088,7 +1129,19 @@ export async function POST(req: Request) {
       return createResearchResponse(
         messages,
         userId,
-        true,
+        agentMode,
+        false,
+        thinkMode,
+        thinkOutputTokenLimit,
+        country,
+        userName,
+        userMemory,
+      );
+    } else if (agentMode === "monday") {
+      return createResearchResponse(
+        messages,
+        userId,
+        agentMode,
         false,
         thinkMode,
         thinkOutputTokenLimit,
@@ -1100,7 +1153,7 @@ export async function POST(req: Request) {
       return createResearchResponse(
         messages,
         userId,
-        false,
+        agentMode,
         body.generatedImageHandled === true,
         thinkMode,
         thinkOutputTokenLimit,

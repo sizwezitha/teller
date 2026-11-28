@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth0-auth";
-import { plans, type PlanKey } from "@/lib/plans";
+import { plans } from "@/lib/plans";
+import { getVoicePromptManagerPlanKey } from "@/lib/voice-prompt-access";
 import {
   getCurrentUsageMonth,
   getUserAccountData,
@@ -43,7 +44,11 @@ export async function GET(request: Request) {
       getUserDailyImageUsage(userId),
       getUserProfilePicture(userId),
     ]);
-    const planKey = account.planKey in plans ? account.planKey as PlanKey : "free";
+    const planKey = getVoicePromptManagerPlanKey(
+      account.planKey,
+      identity.email,
+      identity.email_verified,
+    );
     const plan = plans[planKey];
     const usageMonth = getCurrentUsageMonth();
     const usageCount = chatData?.usageMonth === usageMonth ? chatData.usageCount : 0;

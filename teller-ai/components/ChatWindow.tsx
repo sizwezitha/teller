@@ -9,8 +9,10 @@ import {
   BrainCircuit,
   CalendarDays,
   Check,
+  ChevronDown,
   Download,
   Images,
+  LayoutGrid,
   LoaderCircle,
   Mic,
   Pencil,
@@ -74,7 +76,7 @@ type SearchedImageResult = {
   height?: number;
 };
 
-type AgentMode = "teller";
+type AgentMode = "teller" | "maps" | "monday";
 
 type ComposioPendingAction = {
   id: string;
@@ -310,6 +312,10 @@ function getTellerGreeting() {
   return "Hello! What would you like me to help you accomplish?";
 }
 
+function getHistoryAgent(agent: unknown): AgentMode {
+  return agent === "maps" || agent === "monday" ? agent : "teller";
+}
+
 type SpeechRecognitionResultLike = { 0: { transcript: string } };
 type SpeechRecognitionEventLike = { results: ArrayLike<SpeechRecognitionResultLike> };
 type SpeechRecognitionLike = {
@@ -366,6 +372,8 @@ function getVoiceContent(message: Message) {
 }
 
 function getModeGreeting(agent: AgentMode) {
+  if (agent === "maps") return "Hi! I’m CyberMaps. What place or route would you like to explore?";
+  if (agent === "monday") return "Hi! I’m your monday.com agent. What would you like to find or manage?";
   return getTellerGreeting();
 }
 
@@ -851,6 +859,7 @@ export default function ChatWindow() {
   const requestControllersRef = useRef(new Map<string, AbortController>());
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isHistoryVisible, setIsHistoryVisible] = useState(true);
+  const [isExploreMenuOpen, setIsExploreMenuOpen] = useState(false);
   const [isHistorySearchOpen, setIsHistorySearchOpen] = useState(false);
   const [historySearchQuery, setHistorySearchQuery] = useState("");
   const [isImageHistoryOpen, setIsImageHistoryOpen] = useState(false);
@@ -1066,7 +1075,7 @@ export default function ChatWindow() {
             setHistories(remoteHistories);
             selectHistory(remoteHistories[0].id);
             setMessages(remoteHistories[0].messages);
-            setActiveAgent("teller");
+            setActiveAgent(getHistoryAgent(remoteHistories[0].agent));
             setActiveMapQuery(typeof remoteHistories[0].mapQuery === "string" ? remoteHistories[0].mapQuery : "");
           } else {
             const initialMessages: Message[] = [
@@ -1134,7 +1143,6 @@ export default function ChatWindow() {
       url.searchParams.delete("agent");
       window.history.replaceState({}, document.title, `${url.pathname}${url.search}`);
     }
-    setActiveAgent("teller");
   }, [histories, isAuthLoading, isMounted]);
 
   // Persist active history whenever messages change
@@ -1242,7 +1250,7 @@ export default function ChatWindow() {
   function switchMode(mode: AgentMode) {
     setIsModeMenuOpen(false);
     if (mode === activeAgent) return;
-    const modeHistory = histories.find((history) => (history.agent === "teller")) ?? histories.find((history) => !history.agent);
+    const modeHistory = histories.find((history) => getHistoryAgent(history.agent) === mode);
     if (!modeHistory) {
       createNewChat(mode);
       return;
@@ -1296,7 +1304,7 @@ export default function ChatWindow() {
       // if deleted active, switch to first or create new
       if (id === activeHistoryId) {
         const nextModeHistory = next.find((history) => (
-          (history.agent === "teller" || !history.agent)
+          getHistoryAgent(history.agent) === activeAgent
         ));
         if (nextModeHistory) {
           selectHistory(nextModeHistory.id);
@@ -1331,7 +1339,7 @@ export default function ChatWindow() {
     const h = histories.find((x) => x.id === id);
     if (!h) return;
     selectHistory(id);
-    setActiveAgent("teller");
+    setActiveAgent(getHistoryAgent(h.agent));
     setActiveMapQuery(typeof h.mapQuery === "string" ? h.mapQuery : "");
     setMessages(h.messages);
     setIsSidebarOpen(false);
@@ -1637,7 +1645,7 @@ export default function ChatWindow() {
       updateHistoryMessages(
         requestHistoryId,
         updatedMessages,
-        { agent: "teller" },
+        { agent: requestAgent },
       );
     }
     setPendingFile(null);
@@ -2384,10 +2392,12 @@ export default function ChatWindow() {
     setIsAttachmentMenuOpen(false);
   }
 
-  const modeHistories = histories.filter((history) => (
-    history.agent === "teller" || !history.agent
-  ));
-  const activeAgentName = "Grope";
+  const modeHistories = histories.filter((history) => getHistoryAgent(history.agent) === activeAgent);
+  const activeAgentName = activeAgent === "maps"
+    ? "CyberMaps"
+    : activeAgent === "monday"
+      ? "monday.com"
+      : "Grope";
   const ActiveAgentIcon = Sparkles;
   const normalizedHistorySearchQuery = historySearchQuery.trim().toLocaleLowerCase();
   const matchingModeHistories = modeHistories.filter((history) => (
@@ -2454,6 +2464,53 @@ export default function ChatWindow() {
                 <Wrench size={18} aria-hidden="true" />
                 Tools
               </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setIsExploreMenuOpen((open) => !open)}
+                  aria-expanded={isExploreMenuOpen}
+                  aria-haspopup="menu"
+                  aria-controls="explore-agent-menu"
+                  className={`chat-sidebar-page-button flex w-full items-center gap-2 rounded-lg px-4 py-2 text-left font-medium transition hover:bg-neutral-800 ${
+                    isExploreMenuOpen ? "bg-neutral-800 text-white" : "text-neutral-300"
+                  }`}
+                >
+                  <LayoutGrid size={18} aria-hidden="true" />
+                  <span className="flex-1">Explore</span>
+                  <ChevronDown
+                    size={16}
+                    aria-hidden="true"
+                    className={`transition-transform ${isExploreMenuOpen ? "rotate-180" : ""}`}
+                  />
+                </button>
+                {isExploreMenuOpen && (
+                  <div
+                    id="explore-agent-menu"
+                    role="menu"
+                    aria-label="Explore agents"
+                    className="absolute left-0 top-full z-20 mt-1 w-full rounded-xl border border-neutral-700 bg-neutral-900 p-1.5 shadow-xl"
+                  >
+                    {([
+                      { mode: "maps", label: "CyberMaps", description: "Google Maps agent" },
+                      { mode: "monday", label: "monday.com", description: "Monday.com agent" },
+                    ] as const).map(({ mode, label, description }) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setIsExploreMenuOpen(false);
+                          createNewChat(mode);
+                        }}
+                        className="flex w-full flex-col rounded-lg px-3 py-2 text-left transition hover:bg-neutral-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+                      >
+                        <span className="text-sm font-medium text-neutral-100">{label}</span>
+                        <span className="text-xs text-neutral-400">{description}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
             {/* file attach control moved to the input area (left of prompt) */}
 
@@ -3341,11 +3398,6 @@ export default function ChatWindow() {
                   </div>
                 )}
                 <div className="flex min-w-0 items-end gap-2">
-                <div className="relative order-2 shrink-0 self-center">
-                  <span className="flex h-10 items-center rounded-full border border-neutral-700 px-3 text-xs font-bold text-white">
-                    Grope
-                  </span>
-                </div>
                 <div className="relative order-1 shrink-0 self-center">
                   <input
                     ref={fileInputRef}

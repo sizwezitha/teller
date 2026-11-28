@@ -45,6 +45,11 @@ export default function AccountSettingsPage() {
   const [voiceSampleError, setVoiceSampleError] = useState("");
   const [isExportingAccounts, setIsExportingAccounts] = useState(false);
   const [accountExportError, setAccountExportError] = useState("");
+  const [accountTierEmail, setAccountTierEmail] = useState("");
+  const [accountTierPlan, setAccountTierPlan] = useState("free");
+  const [isUpdatingAccountTier, setIsUpdatingAccountTier] = useState(false);
+  const [accountTierMessage, setAccountTierMessage] = useState("");
+  const [accountTierError, setAccountTierError] = useState("");
   const [deleteAccountConfirmation, setDeleteAccountConfirmation] = useState("");
   const [deleteAccountConfirmationTarget, setDeleteAccountConfirmationTarget] = useState<string | null>(null);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
@@ -307,6 +312,32 @@ export default function AccountSettingsPage() {
     }
   }
 
+  async function updateAccountTier(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setIsUpdatingAccountTier(true);
+    setAccountTierMessage("");
+    setAccountTierError("");
+    try {
+      const token = await getAccessTokenSilently();
+      const response = await fetch("/api/admin/accounts", {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email: accountTierEmail, planKey: accountTierPlan }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not update the account tier.");
+      setAccountTierMessage(`${result.email} is now on the ${result.plan} tier.`);
+      setAccountTierEmail("");
+    } catch (error) {
+      setAccountTierError(error instanceof Error ? error.message : "Could not update the account tier.");
+    } finally {
+      setIsUpdatingAccountTier(false);
+    }
+  }
+
   async function deleteAccount() {
     setIsDeletingAccount(true);
     setDeleteAccountError("");
@@ -483,6 +514,46 @@ export default function AccountSettingsPage() {
                 </button>
                 {accountExportError && <span role="alert" className="text-sm text-red-400">{accountExportError}</span>}
               </div>
+              <form onSubmit={(event) => void updateAccountTier(event)} className="mt-6 border-t border-neutral-800 pt-5">
+                <h3 className="text-sm font-semibold">Change a user&apos;s tier</h3>
+                <p className="mt-1 text-sm text-neutral-400">
+                  Enter another registered user&apos;s email and assign Free, Pro, or Business. This changes app access only, not billing subscriptions.
+                </p>
+                <div className="mt-3 flex flex-wrap items-end gap-3">
+                  <label className="min-w-56 flex-1 text-sm">
+                    <span className="mb-1.5 block">Account email</span>
+                    <input
+                      type="email"
+                      required
+                      value={accountTierEmail}
+                      onChange={(event) => setAccountTierEmail(event.target.value)}
+                      className="h-10 w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 text-white outline-none focus:border-white"
+                    />
+                  </label>
+                  <label className="text-sm">
+                    <span className="mb-1.5 block">Tier</span>
+                    <select
+                      value={accountTierPlan}
+                      onChange={(event) => setAccountTierPlan(event.target.value)}
+                      className="h-10 rounded-md border border-neutral-700 bg-neutral-900 px-3 text-white outline-none focus:border-white"
+                    >
+                      <option value="free">Free</option>
+                      <option value="pro-monthly">Pro</option>
+                      <option value="business-monthly">Business</option>
+                    </select>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={isUpdatingAccountTier}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg bg-white px-4 text-sm font-medium text-black disabled:cursor-wait disabled:opacity-60"
+                  >
+                    {isUpdatingAccountTier && <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />}
+                    {isUpdatingAccountTier ? "Updating..." : "Update tier"}
+                  </button>
+                </div>
+                {accountTierMessage && <p className="mt-3 text-sm text-emerald-400" role="status">{accountTierMessage}</p>}
+                {accountTierError && <p className="mt-3 text-sm text-red-400" role="alert">{accountTierError}</p>}
+              </form>
             </section>
           )}
 
