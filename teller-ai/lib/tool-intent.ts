@@ -47,6 +47,12 @@ export function inferToolIntentHeuristic(prompt: string): ToolIntent {
   return "CHAT_ONLY";
 }
 
+function requestsPrivateEmailData(prompt: string) {
+  const action = /\b(?:check|read|search|summari[sz]e|review|list|show|open|look(?:\s+at|\s+up)?|fetch|retrieve|find)\b/i;
+  const mailbox = /\b(?:my|our|the)?\s*(?:gmail|google mail|inbox|emails?|mailbox)\b/i;
+  return action.test(prompt) && mailbox.test(prompt);
+}
+
 export async function classifyToolIntent(
   prompt: string,
 ): Promise<ToolIntent> {
@@ -83,6 +89,9 @@ export async function classifyToolIntent(
       classification === "COMPOSIO_ONLY" ||
       classification === "PARALLEL_AND_COMPOSIO"
     ) {
+      if (classification === "CHAT_ONLY" && requestsPrivateEmailData(prompt)) {
+        return "COMPOSIO_ONLY";
+      }
       return classification;
     }
   } catch {
