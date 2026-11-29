@@ -9,9 +9,17 @@ const PAGE_SIZE = 8;
 
 export async function GET(request: Request) {
   const userId = await getAuthenticatedUserId(request);
-  if (!userId) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (!userId) {
+    return NextResponse.json(
+      { error: "Unauthorized." },
+      { status: 401, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
   if (userId === LOCAL_TEST_USER_ID) {
-    return NextResponse.json({ images: [], hasMore: false });
+    return NextResponse.json(
+      { images: [], hasMore: false },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   }
 
   const requestedOffset = Number(new URL(request.url).searchParams.get("offset") || 0);
@@ -21,10 +29,13 @@ export async function GET(request: Request) {
 
   try {
     const images = await getUserGeneratedImages(userId, PAGE_SIZE + 1, requestedOffset);
-    return NextResponse.json({
-      images: images.slice(0, PAGE_SIZE),
-      hasMore: images.length > PAGE_SIZE,
-    });
+    return NextResponse.json(
+      {
+        images: images.slice(0, PAGE_SIZE),
+        hasMore: images.length > PAGE_SIZE,
+      },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   } catch (error) {
     console.error("Generated image history API error:", error);
     return NextResponse.json({ error: "Could not load generated image history." }, { status: 500 });

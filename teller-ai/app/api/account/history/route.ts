@@ -185,7 +185,12 @@ async function toClientHistory(history: ReturnType<typeof sanitizeHistory>, user
 
 export async function GET(request: Request) {
   const userId = await getAuthenticatedUserId(request);
-  if (!userId) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (!userId) {
+    return NextResponse.json(
+      { error: "Unauthorized." },
+      { status: 401, headers: { "Cache-Control": "private, no-store" } },
+    );
+  }
   if (userId === LOCAL_TEST_USER_ID) {
     return NextResponse.json({ history: [] }, { headers: { "Cache-Control": "private, no-store" } });
   }
@@ -195,10 +200,16 @@ export async function GET(request: Request) {
     const history = chatData
       ? await toClientHistory(sanitizeHistory(chatData.history), userId)
       : [];
-    return NextResponse.json({ history });
+    return NextResponse.json(
+      { history },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   } catch (error) {
     console.error("Account history API error:", error);
-    return NextResponse.json({ error: "Could not load chat history." }, { status: 500 });
+    return NextResponse.json(
+      { error: "Could not load chat history." },
+      { status: 500, headers: { "Cache-Control": "private, no-store" } },
+    );
   }
 }
 

@@ -15,6 +15,7 @@ import {
   LoaderCircle,
   Mic,
   MapPin,
+  Orbit,
   Pencil,
   Paperclip,
   PanelLeftClose,
@@ -32,7 +33,7 @@ import {
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import metallicTEmblem from "../Futuristic Metallic T Emblem.png";
-import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { encodeAudioChunksToWav } from "@/lib/recording-audio";
 import { getExplicitMemoryRequest } from "@/lib/user-memory";
 import { THINK_MODE_USAGE_COST } from "@/lib/plans";
@@ -1063,7 +1064,7 @@ export default function ChatWindow() {
       getAccessTokenSilently()
         .then(async (token) => {
           const headers = { Authorization: `Bearer ${token}` };
-          const historyResponse = await fetch("/api/account/history", { headers });
+          const historyResponse = await fetch("/api/account/history", { headers, cache: "no-store" });
           return { historyResponse };
         })
         .then(async ({ historyResponse }) => {
@@ -1209,10 +1210,9 @@ export default function ChatWindow() {
   useEffect(() => {
     if (!isToolsOpen || isAuthLoading || !isAuthenticated) return;
     let cancelled = false;
-    void Promise.resolve().then(async () => {
-      if (cancelled) return;
-      setIsLoadingIntegrations(true);
-      setIntegrationError("");
+    setIsLoadingIntegrations(true);
+    setIntegrationError("");
+    void (async () => {
       try {
         const token = await getAccessTokenSilently();
         const response = await fetch("/api/composio/toolkits", {
@@ -1354,7 +1354,7 @@ export default function ChatWindow() {
     setIsToolsOpen(false);
   }
 
-  async function loadGeneratedImages(reset = false) {
+  const loadGeneratedImages = useCallback(async (reset = false) => {
     if (!hasSession || generatedImageLoadingRef.current) return;
     generatedImageLoadingRef.current = true;
     generatedImageRetryResetRef.current = reset;
@@ -1366,6 +1366,7 @@ export default function ChatWindow() {
       const offset = reset ? 0 : generatedImageOffsetRef.current;
       const response = await fetch(`/api/account/images?offset=${offset}`, {
         headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not load generated images.");
@@ -1409,17 +1410,22 @@ export default function ChatWindow() {
       generatedImageLoadingRef.current = false;
       setIsGeneratedImagesLoading(false);
     }
-  }
+  }, [getAccessTokenSilently, hasSession]);
+
+  useEffect(() => {
+    if (!isImageHistoryOpen || isAuthLoading || !isMounted) return;
+    if (!isAuthenticated) {
+      setGeneratedImagesError("Log in to view your generated images.");
+      return;
+    }
+    void loadGeneratedImages(true);
+  }, [isAuthLoading, isAuthenticated, isImageHistoryOpen, isMounted, loadGeneratedImages]);
 
   function openGeneratedImageHistory() {
     setIsImageHistoryOpen(true);
     setIsToolsOpen(false);
     setIsSidebarOpen(false);
-    if (!hasSession) {
-      setGeneratedImagesError("Log in to view your generated images.");
-      return;
-    }
-    void loadGeneratedImages(true);
+    setGeneratedImagesError("");
   }
 
   function openGeneratedImageEditor(image: GeneratedImage) {
@@ -1538,11 +1544,11 @@ export default function ChatWindow() {
     historyId: string,
     conversationMessages: Message[],
   ) {
-    const firstUserMessage = conversationMessages.find(
-      (message) => message.role === "user" && message.content.trim(),
-    );
-    if (!firstUserMessage) return;
-    const firstPromptTitle = firstUserMessage.content.slice(0, 60);
+    const userMessages = conversationMessages
+      .filter((message) => message.role === "user" && message.content.trim())
+      .slice(0, 2);
+    if (userMessages.length < 2) return;
+    const firstPromptTitle = userMessages[0].content.slice(0, 60);
     const existingHistory = histories.find((history) => history.id === historyId);
     if (
       existingHistory?.title &&
@@ -1561,7 +1567,10 @@ export default function ChatWindow() {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
-          messages: [{ role: "user", content: firstUserMessage.content }],
+          messages: userMessages.map((message) => ({
+            role: "user",
+            content: message.content,
+          })),
         }),
       });
       if (!response.ok) {
@@ -1875,7 +1884,14 @@ export default function ChatWindow() {
           agent: requestAgent,
           thinkMode: requestThinkMode,
           generatedImageHandled: Boolean(generatedImageAssistantMessage),
-          clarifyImageIntent: imageIntentClassificationFailed && !explicitImageIntent,
+          clarifyImageIntent:
+            imageIntentClassificationFailed &&
+            !explicitImageIntent &&
+            (
+              localImageIntent ||
+              IMAGE_ARTIFACT_PATTERN.test(userMessage.content) ||
+              isImageGenerationPrompt(userMessage.content)
+            ),
           messages: updatedMessages.map((msg, index) => {
             const isCurrentImage = msg === userMessage && msg.file?.type.startsWith("image/");
             if (msg.file) {
@@ -2399,7 +2415,7 @@ export default function ChatWindow() {
     : activeAgent === "monday"
       ? "monday.com"
       : "Grope";
-  const ActiveAgentIcon = Sparkles;
+  const ActiveAgentIcon = activeAgent === "teller" ? Orbit : Sparkles;
   const normalizedHistorySearchQuery = historySearchQuery.trim().toLocaleLowerCase();
   const matchingModeHistories = modeHistories.filter((history) => (
     !normalizedHistorySearchQuery ||
@@ -2451,7 +2467,7 @@ export default function ChatWindow() {
                   activeAgent === "teller" ? "bg-neutral-800 text-white" : "text-neutral-300"
                 }`}
               >
-                <Sparkles size={18} aria-hidden="true" />
+                <Orbit size={18} strokeWidth={1.8} aria-hidden="true" />
                 <span className="flex-1">Main agent</span>
               </button>
               <button
@@ -2727,7 +2743,7 @@ export default function ChatWindow() {
                 </button>
               )}
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 text-sky-200">
-                <Sparkles size={18} aria-hidden="true" />
+                <ActiveAgentIcon size={18} strokeWidth={1.8} aria-hidden="true" />
               </span>
               <div className="leading-tight">
                 <div className="text-sm font-semibold">{activeAgentName}</div>
@@ -3580,7 +3596,7 @@ export default function ChatWindow() {
         )}
       </main>
       {imageEditTarget && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-0 backdrop-blur-sm sm:p-4">
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm">
           <section
             role="dialog"
             aria-modal="true"
@@ -3591,7 +3607,7 @@ export default function ChatWindow() {
                 setImageEditPrompt("");
               }
             }}
-            className="flex h-dvh max-h-dvh w-full flex-col overflow-hidden bg-neutral-900 shadow-2xl sm:h-full sm:max-h-[94dvh] sm:max-w-5xl sm:rounded-2xl sm:border sm:border-white/10"
+            className="flex h-fit w-fit max-h-[calc(100dvh_-_2rem)] max-w-[calc(100vw_-_2rem)] flex-col overflow-y-auto rounded-2xl border border-white/10 bg-neutral-900 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
               <h2 id="image-edit-dialog-title" className="text-sm font-semibold text-white">Edit image</h2>
@@ -3608,11 +3624,11 @@ export default function ChatWindow() {
                 <X size={18} aria-hidden="true" />
               </button>
             </div>
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2 sm:p-5">
+            <div className="flex shrink-0 items-center justify-center overflow-hidden p-2 sm:p-4">
               <img
                 src={imageEditTarget.imageUrl}
                 alt={imageEditTarget.imageDescription || "Image selected for editing"}
-                className="max-h-full max-w-full object-contain"
+                className="block h-auto w-auto max-h-[calc(100dvh_-_15rem)] max-w-[calc(100vw_-_3rem)] object-contain"
               />
             </div>
             <form

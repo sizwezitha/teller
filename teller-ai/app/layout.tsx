@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import { AppAuthProvider } from "../components/Auth0Provider";
+import CookieNotice from "../components/CookieNotice";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -39,6 +40,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
     >
       <body className="min-h-full flex flex-col">
         <AppAuthProvider>{children}</AppAuthProvider>
+        <CookieNotice />
       </body>
     </html>
   );
