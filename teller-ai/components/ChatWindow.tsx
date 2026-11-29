@@ -1674,8 +1674,7 @@ export default function ChatWindow() {
       const previousGeneratedImage = !requestFile
         ? imageEditReference || updatedMessages.slice(0, -1).reverse().find((message) => (
             message.role === "assistant" &&
-            Boolean(message.imageUrl) &&
-            message.imageStoragePath?.startsWith("postgres:")
+            Boolean(message.imageUrl)
           ))
         : undefined;
       const shouldEditGeneratedImage = Boolean(
@@ -1781,18 +1780,6 @@ export default function ChatWindow() {
         throw new Error(thinkUsageLimitMessage);
       }
 
-      if (shouldGenerateImage && !isAuthenticated) {
-        const assistantMessage: Message = {
-          role: "assistant",
-          content: `Log in to generate images, then send this prompt again:\n\n${userMessage.content.trim()}`,
-          createdAt: Date.now(),
-        };
-        const nextMessages = [...updatedMessages, assistantMessage];
-        if (activeHistoryIdRef.current === requestHistoryId) setMessages(nextMessages);
-        updateHistoryMessages(requestHistoryId, nextMessages, { agent: requestAgent });
-        return;
-      }
-
       if (shouldGenerateImage) {
         setHistoryGeneratingImage(requestHistoryId, true);
         const imagePrompt = currentVisualDirection ||
@@ -1820,7 +1807,11 @@ export default function ChatWindow() {
             historyId: requestHistoryId,
             ...(hasImageUpload ? { referenceImage: requestFile?.dataUrl } : {}),
             ...((shouldEditGeneratedImage || shouldCreateImageVariation) && previousGeneratedImage
-              ? { referenceImageStoragePath: previousGeneratedImage.imageStoragePath }
+              ? previousGeneratedImage.imageStoragePath?.startsWith("postgres:")
+                ? { referenceImageStoragePath: previousGeneratedImage.imageStoragePath }
+                : previousGeneratedImage.imageUrl
+                  ? { referenceImage: previousGeneratedImage.imageUrl }
+                  : {}
               : {}),
           }),
         });
@@ -1834,8 +1825,9 @@ export default function ChatWindow() {
         if (
           typeof imageData.imageUrl !== "string" ||
           !/^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/.test(imageData.imageUrl) ||
-          typeof imageData.imageStoragePath !== "string" ||
-          !/^postgres:[0-9a-f-]{36}$/i.test(imageData.imageStoragePath) ||
+          (imageData.imageStoragePath !== undefined &&
+            (typeof imageData.imageStoragePath !== "string" ||
+              !/^postgres:[0-9a-f-]{36}$/i.test(imageData.imageStoragePath))) ||
           typeof imageData.imageDescription !== "string" ||
           !imageData.imageDescription.trim()
         ) {
@@ -1852,7 +1844,9 @@ export default function ChatWindow() {
           content: "Here’s the image you asked for.",
           createdAt: Date.now(),
           imageUrl: imageData.imageUrl,
-          imageStoragePath: imageData.imageStoragePath,
+          ...(typeof imageData.imageStoragePath === "string"
+            ? { imageStoragePath: imageData.imageStoragePath }
+            : {}),
           imageDescription: imageData.imageDescription,
         };
         void loadGeneratedImages(true);

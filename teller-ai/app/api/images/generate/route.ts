@@ -42,9 +42,6 @@ export async function POST(request: Request) {
   try {
     const identity = await getAuthenticatedUser(request);
     const userId = identity?.sub ?? null;
-    if (!userId) {
-      return NextResponse.json({ error: "Log in to generate and save images." }, { status: 401 });
-    }
 
     const body = await request.json();
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
@@ -86,6 +83,12 @@ export async function POST(request: Request) {
     }
     let storedReference: { bytes: Buffer; mediaType: string } | undefined;
     if (referenceImageStoragePath) {
+      if (!userId) {
+        return NextResponse.json(
+          { error: "Sign in to use a saved image as a reference." },
+          { status: 401 },
+        );
+      }
       if (userId === LOCAL_TEST_USER_ID) {
         return NextResponse.json({ error: "The reference image is not available in the local test session." }, { status: 400 });
       }
@@ -109,43 +112,48 @@ export async function POST(request: Request) {
       );
     }
 
-    const storedPlanKey = userId === LOCAL_TEST_USER_ID
-      ? "free"
-      : (await getUserAccountData(userId)).planKey;
-    const planKey = getVoicePromptManagerPlanKey(
-      storedPlanKey,
-      identity?.email,
-      identity?.email_verified,
-    );
-    const plan = plans[planKey];
     const usageDate = getCurrentUsageDate();
-    const imageGenerationCount = userId === LOCAL_TEST_USER_ID
-      ? 1
-      : await reserveUserDailyImageGeneration(
-          userId,
-          plan.imageGenerationLimit,
-          usageDate,
-        );
-    if (imageGenerationCount === null) {
-      const upgradeText = planKey === "free"
-        ? " Upgrade to Pro for 25 images per day."
-        : planKey === "pro-monthly" || planKey === "pro-yearly"
-          ? " Business includes 30 images per day."
-          : "";
-      return NextResponse.json(
-        {
-          error: `You’ve reached your ${plan.name} plan limit of ${plan.imageGenerationLimit} images for today. Please try again tomorrow.${upgradeText}`,
-          code: "DAILY_IMAGE_LIMIT_REACHED",
-          plan: plan.name,
-          imageGenerationLimit: plan.imageGenerationLimit,
-          imageGenerationCount: plan.imageGenerationLimit,
-          resetsAt: getNextDailyReset(),
-        },
-        { status: 429 },
+    let imageGenerationCount: number | null = null;
+    let imageGenerationLimit: number | null = null;
+    if (userId) {
+      const storedPlanKey = userId === LOCAL_TEST_USER_ID
+        ? "free"
+        : (await getUserAccountData(userId)).planKey;
+      const planKey = getVoicePromptManagerPlanKey(
+        storedPlanKey,
+        identity?.email,
+        identity?.email_verified,
       );
-    }
-    if (userId !== LOCAL_TEST_USER_ID) {
-      imageReservation = { userId, usageDate };
+      const plan = plans[planKey];
+      imageGenerationLimit = plan.imageGenerationLimit;
+      imageGenerationCount = userId === LOCAL_TEST_USER_ID
+        ? 1
+        : await reserveUserDailyImageGeneration(
+            userId,
+            plan.imageGenerationLimit,
+            usageDate,
+          );
+      if (imageGenerationCount === null) {
+        const upgradeText = planKey === "free"
+          ? " Upgrade to Pro for 25 images per day."
+          : planKey === "pro-monthly" || planKey === "pro-yearly"
+            ? " Business includes 30 images per day."
+            : "";
+        return NextResponse.json(
+          {
+            error: `You’ve reached your ${plan.name} plan limit of ${plan.imageGenerationLimit} images for today. Please try again tomorrow.${upgradeText}`,
+            code: "DAILY_IMAGE_LIMIT_REACHED",
+            plan: plan.name,
+            imageGenerationLimit: plan.imageGenerationLimit,
+            imageGenerationCount: plan.imageGenerationLimit,
+            resetsAt: getNextDailyReset(),
+          },
+          { status: 429 },
+        );
+      }
+      if (userId !== LOCAL_TEST_USER_ID) {
+        imageReservation = { userId, usageDate };
+      }
     }
     request.signal.throwIfAborted();
 
@@ -164,7 +172,7 @@ export async function POST(request: Request) {
     }
 
     const imageBytes = Buffer.from(dataUrl[2], "base64");
-    const mediaId = userId === LOCAL_TEST_USER_ID
+    const mediaId = !userId || userId === LOCAL_TEST_USER_ID
       ? null
       : await saveUserChatMedia(
           userId,
@@ -179,8 +187,8 @@ export async function POST(request: Request) {
       ...(mediaId ? { imageStoragePath: `postgres:${mediaId}` } : {}),
       prompt: image.prompt,
       imageDescription: image.prompt.slice(0, 600),
-      imageGenerationCount,
-      imageGenerationLimit: plan.imageGenerationLimit,
+      ...(imageGenerationCount !== null ? { imageGenerationCount } : {}),
+      ...(imageGenerationLimit !== null ? { imageGenerationLimit } : {}),
     });
   } catch (error) {
     if (!request.signal.aborted) console.error("Image generation API error:", error);
