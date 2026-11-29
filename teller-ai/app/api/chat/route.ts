@@ -67,7 +67,7 @@ const COMPOSIO_META_TOOL_SLUGS = [
 ];
 type ChatAgent = "teller" | "maps" | "monday";
 const SHORT_AFFIRMATIVE_REPLY =
-  /^(?:(?:yes|yeah|yep|sure)(?:[, ]+please)?|please(?: do)?|go ahead|do (?:it|that)|that works|sounds good|approved|confirm(?:ed)?|proceed|continue|let['’]s do it)[.! ]*$/i;
+  /^(?:(?:yes|yeah|yep|sure)(?:[, ]+please)?|please(?: do)?|go ahead|do (?:it|that)|that works|sounds good|approved|confirm(?:ed)?|proceed|continue|done|okay|ok|let['’]s do it)[.! ]*$/i;
 
 function getGoogleMapsApiKeyArgument(schema: unknown) {
   if (!isRecord(schema)) return null;
@@ -424,14 +424,35 @@ async function runParallelResearch(
     latestUserContent,
     previousAssistantContext,
   );
-  const needsParallelTools = !isSpecialtyAgent &&
-    (toolIntent === "PARALLEL_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO");
-  const needsComposioTools =
+  const hasComposioIntent =
     isSpecialtyAgent ||
     toolIntent === "COMPOSIO_ONLY" ||
     toolIntent === "PARALLEL_AND_COMPOSIO";
+  const needsParallelTools = !isSpecialtyAgent &&
+    (toolIntent === "PARALLEL_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO");
+  const needsComposioTools = hasComposioIntent ||
+    Boolean(userId && isComposioConfigured());
 
-  if (toolIntent === "CHAT_ONLY" && !isSpecialtyAgent) {
+  if (!isSpecialtyAgent && toolIntent === "COMPOSIO_ONLY") {
+    if (!userId) {
+      return {
+        reply: "Please sign in and connect Gmail from Tools before I can access your emails. No messages have been fetched.",
+        commandChoices: [] as string[],
+        imageSearchResults: [] as ParallelImageSearchResult[],
+        googleMapsEmbedUrl: null,
+      };
+    }
+    if (!isComposioConfigured()) {
+      return {
+        reply: "Connected-app access is not configured on this server, so I could not access Gmail. No messages have been fetched.",
+        commandChoices: [] as string[],
+        imageSearchResults: [] as ParallelImageSearchResult[],
+        googleMapsEmbedUrl: null,
+      };
+    }
+  }
+
+  if (toolIntent === "CHAT_ONLY" && !isSpecialtyAgent && !needsComposioTools) {
     const response = await callTellerAI(
       messages.map((message) => ({
         role: message.role,
@@ -516,7 +537,10 @@ async function runParallelResearch(
 
   for (let turn = 0; turn < maxTurns; turn += 1) {
     signal.throwIfAborted();
-    const isComposioDiscoveryTurn = turn === 0 && composioDiscoveryTools.length > 0;
+    const isComposioDiscoveryTurn =
+      hasComposioIntent &&
+      turn === 0 &&
+      composioDiscoveryTools.length > 0;
     const availableTools = isComposioDiscoveryTurn ? composioDiscoveryTools : tools;
     let assistant: { content?: string | null; tool_calls?: TellerToolCall[] } | null = null;
     let maxTokens: number | undefined = thinkMode ? thinkOutputTokenLimit : undefined;
@@ -537,17 +561,17 @@ async function runParallelResearch(
           systemPrompt: [
             ...(agentMode === "maps"
               ? [
-                  "You are CyberMaps, the location and directions specialist. If asked your name or identity, say you are CyberMaps, not Grope. For greetings, introduce yourself briefly and ask what place or route the user wants to explore. Use only Google Maps actions discovered through Composio for map lookups and routes. Search for the exact Google Maps action needed, use its returned schema, and provide the map result or route clearly. Never use another app's tools. If the user is signed out and asks for a map task, politely ask them to log in; do not display a login card.",
+                  "You are CyberMaps, the location and directions specialist. If asked your name or identity, say you are CyberMaps, not Grope. For greetings, introduce yourself briefly and ask what place or route the user wants to explore. Use Google Maps actions discovered through Composio for map lookups and routes. All connected apps installed by this user are available in every agent; use another app only when the user explicitly requests it. Search for the exact action needed, use its returned schema, and verify results. If the user is signed out and asks for a connected-app task, politely ask them to log in; do not display a login card.",
                 ]
               : agentMode === "monday"
                 ? [
-                    "You are the monday.com workspace specialist. If asked your name or identity, say you are the monday.com agent, not Grope. For greetings, introduce yourself briefly and ask what the user wants to find or manage in monday.com. Use only monday.com actions discovered through Composio to search or manage boards, items, and updates. Search for the exact monday.com action needed and use its returned schema. Never use another app's tools. If the user is signed out and asks for a monday.com task, politely ask them to log in; do not display a login card.",
+                    "You are the monday.com workspace specialist. If asked your name or identity, say you are the monday.com agent, not Grope. For greetings, introduce yourself briefly and ask what the user wants to find or manage in monday.com. Use monday.com actions discovered through Composio for workspace tasks. All connected apps installed by this user are available in every agent; use another app only when the user explicitly requests it. Search for the exact action needed, use its returned schema, and verify results. If the user is signed out and asks for a connected-app task, politely ask them to log in; do not display a login card.",
                   ]
                 : []),
             ...(isComposioDiscoveryTurn
               ? [
                   [
-                    `This is the Composio discovery pass. Use COMPOSIO_SEARCH_TOOLS to find exact actions requested by the user${agentMode === "maps" ? " from Google Maps only" : agentMode === "monday" ? " from monday.com only" : " from connected apps"}.`,
+                    "This is the Composio discovery pass. Use COMPOSIO_SEARCH_TOOLS to find exact actions requested by the user from all of their installed connected apps.",
                     ...(!isSpecialtyAgent
                       ? ["For document and file requests, search the user's current Tools-page app catalog for matching actions."]
                       : []),
@@ -556,10 +580,10 @@ async function runParallelResearch(
                 ]
               : []),
             isSpecialtyAgent
-              ? "Handle every part of the request relevant to your configured specialty. Do not use public web-research tools or another app's tools; they are not available in this agent mode."
+              ? "Handle every part of the request relevant to your configured specialty. Public web-research tools are not available in this agent mode. Connected apps installed by the user are available in every agent; use another app only when the user explicitly requests it."
               : "Treat the user's message as possibly containing several independent intents. Identify and complete every relevant part using the available Composio app tools and Parallel research tools; do not stop after handling only one part.",
             isSpecialtyAgent
-              ? "For tasks within your specialty, discover and use the exact Composio actions needed, use their results to drive dependent actions, and verify each claimed result. Avoid unnecessary calls, but do not give instructions when an available action can perform the task."
+              ? "For tasks within your specialty or another connected app the user explicitly requests, discover and use the exact Composio actions needed, use their results to drive dependent actions, and verify each claimed result. Avoid unnecessary calls, but do not give instructions when an available action can perform the task."
               : "Act as a productivity assistant: discover and use the exact tools needed to achieve the user's requested outcomes, use results to drive dependent steps, and verify each claimed result. Avoid unnecessary calls, but do not answer with instructions when an available tool can perform the task.",
             ...(!isSpecialtyAgent
               ? [
@@ -579,8 +603,8 @@ async function runParallelResearch(
             composioSessionId
               ? isSpecialtyAgent
                 ? discoveredComposioTools.size > 0
-                  ? "Continue with only the discovered actions for your configured specialty. Call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments, reuse the returned session identifier, and never claim an action is complete without successful results."
-                  : "For requests within your configured specialty, use COMPOSIO_SEARCH_TOOLS to find matching actions only for that specialty. Never use another app's tools or claim an action is complete without successful results."
+                  ? "Continue with the discovered actions relevant to the user's request, including any explicitly requested installed app. Call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments, reuse the returned session identifier, and never claim an action is complete without successful results."
+                  : "Use COMPOSIO_SEARCH_TOOLS to find matching actions from all of the user's installed connected apps. Never claim an action is complete without successful results."
                 : [
                     discoveredComposioTools.size > 0
                       ? "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Continue using the tools and schemas discovered in the Composio handoff. For each requested app action, call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments; do not stop after discovery or merely describe how the user could do it. For document and file tasks, use matching discovered actions from the user's Tools-page app catalog rather than assuming the chat model cannot produce them. Search again only if another requested app task is not covered. Reuse the returned session identifier."
@@ -701,12 +725,6 @@ async function runParallelResearch(
               !isRecord(item.arguments)
             ) {
               throw new Error("Teller AI returned an invalid Composio action batch.");
-            }
-            if (
-              (agentMode === "maps" && !item.tool_slug.startsWith("GOOGLE_MAPS_")) ||
-              (agentMode === "monday" && !item.tool_slug.startsWith("MONDAY_"))
-            ) {
-              throw new Error("Specialty agents can only execute actions for their configured app.");
             }
             if (!discoveredComposioTools.has(item.tool_slug)) {
               throw new Error("Composio actions must use tools returned by search.");
