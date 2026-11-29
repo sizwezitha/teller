@@ -177,7 +177,7 @@ const CATEGORY_KEYWORDS: Record<Exclude<IntegrationCategory, "Other">, string[]>
     "asana", "monday", "evernote", "airtable", "basecamp", "clickup", "confluence",
   ],
   "Developer Tools & Coding": [
-    "github", "gitlab", "bitbucket", "supabase", "vercel", "softr", "base44",
+    "github", "gitlab", "bitbucket", "supabase", "softr", "base44",
     "netlify", "render", "railway", "firebase", "postgres", "mysql", "mongodb",
     "redis", "replit", "docker", "sentry", "postman", "digitalocean", "aws",
     "linear", "jira", "codesandbox", "cloudflare", "huggingface",

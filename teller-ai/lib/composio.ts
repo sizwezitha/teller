@@ -334,6 +334,14 @@ function normalizeToolkit(value: unknown): ComposioToolkit | null {
   };
 }
 
+function isVercelToolkitSlug(slug: string) {
+  return slug.toLowerCase().replace(/[^a-z0-9]/g, "").startsWith("vercel");
+}
+
+function isVercelToolkit(toolkit: Pick<ComposioToolkit, "slug" | "name">) {
+  return isVercelToolkitSlug(toolkit.slug) || /\bvercel\b/i.test(toolkit.name);
+}
+
 export async function listComposioToolkits(userId: string, signal?: AbortSignal) {
   const sessionId = await createMcpSession(userId, signal);
   const toolkits: ComposioToolkit[] = [];
@@ -352,7 +360,7 @@ export async function listComposioToolkits(userId: string, signal?: AbortSignal)
     }
     toolkits.push(...payload.items.flatMap((item) => {
       const toolkit = normalizeToolkit(item);
-      return toolkit ? [toolkit] : [];
+      return toolkit && !isVercelToolkit(toolkit) ? [toolkit] : [];
     }));
 
     const nextCursor = typeof payload.next_cursor === "string" && payload.next_cursor
@@ -445,6 +453,9 @@ export async function createComposioConnectLink(
   toolkit: string,
   callbackUrl: string,
 ) {
+  if (isVercelToolkitSlug(toolkit)) {
+    throw new ComposioError("Vercel app connectors are unavailable.", 403);
+  }
   const sessionId = await createMcpSession(userId);
   const payload = await composioRequest(`/session/${encodeURIComponent(sessionId)}/link`, {
     method: "POST",
