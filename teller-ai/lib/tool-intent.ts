@@ -47,16 +47,23 @@ export function inferToolIntentHeuristic(prompt: string): ToolIntent {
   return "CHAT_ONLY";
 }
 
-function requestsPrivateEmailData(prompt: string) {
-  const action = /\b(?:check|read|search|summari[sz]e|review|list|show|open|look(?:\s+at|\s+up)?|fetch|retrieve|find)\b/i;
-  const mailbox = /\b(?:my|our|the)?\s*(?:gmail|google mail|inbox|emails?|mailbox)\b/i;
-  return action.test(prompt) && mailbox.test(prompt);
+function hasExplicitComposioIntent(prompt: string) {
+  const action = /\b(?:check|read|search|summari[sz]e|review|list|show|open|look(?:\s+at|\s+up)?|fetch|retrieve|find|create|generate|write|draft|compose|send|schedule|manage|add|update|delete|post|upload|download|export|convert|assign|move)\b/i;
+  const mailboxReadAction = /\b(?:check|read|search|summari[sz]e|review|list|show|open|look(?:\s+at|\s+up)?|fetch|retrieve|find)\b/i;
+  const connectedApp = /\b(?:gmail|google mail|outlook|microsoft 365|monday(?:\.com)?|slack|notion|calendar|google drive|google docs?|google sheets?|drive|docs?|sheets?|spreadsheets?|airtable|asana|jira|github|salesforce|hubspot|dropbox|onedrive|trello|zoom|connected apps?|integrations?|connectors?)\b/i;
+  const mailbox = /\b(?:(?:my|our|the)\s+)?(?:inbox|emails?|mailbox)\b/i;
+
+  const appAction = action.test(prompt) && connectedApp.test(prompt);
+  const mailboxRead = mailboxReadAction.test(prompt) && mailbox.test(prompt);
+  return appAction || mailboxRead;
 }
 
 export async function classifyToolIntent(
   prompt: string,
 ): Promise<ToolIntent> {
   if (!prompt.trim()) return "CHAT_ONLY";
+
+  const explicitComposioIntent = hasExplicitComposioIntent(prompt);
 
   try {
     const response = await callNvidiaModelCompletion<ChatCompletionResponse>({
@@ -89,8 +96,9 @@ export async function classifyToolIntent(
       classification === "COMPOSIO_ONLY" ||
       classification === "PARALLEL_AND_COMPOSIO"
     ) {
-      if (classification === "CHAT_ONLY" && requestsPrivateEmailData(prompt)) {
-        return "COMPOSIO_ONLY";
+      if (explicitComposioIntent && classification === "CHAT_ONLY") return "COMPOSIO_ONLY";
+      if (explicitComposioIntent && classification === "PARALLEL_ONLY") {
+        return "PARALLEL_AND_COMPOSIO";
       }
       return classification;
     }
@@ -98,5 +106,10 @@ export async function classifyToolIntent(
     // A provider or network failure must not prevent normal chat completion.
   }
 
-  return inferToolIntentHeuristic(prompt);
+  const inferredIntent = inferToolIntentHeuristic(prompt);
+  if (explicitComposioIntent && inferredIntent === "CHAT_ONLY") return "COMPOSIO_ONLY";
+  if (explicitComposioIntent && inferredIntent === "PARALLEL_ONLY") {
+    return "PARALLEL_AND_COMPOSIO";
+  }
+  return inferredIntent;
 }
