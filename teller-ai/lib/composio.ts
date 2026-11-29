@@ -65,16 +65,27 @@ export function isComposioConfigured() {
 }
 
 async function requestComposioJson(url: string, init: RequestInit = {}) {
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      "x-api-key": getApiKey(),
-      Accept: "application/json",
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-      ...init.headers,
-    },
-    cache: "no-store",
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      signal: init.signal
+        ? AbortSignal.any([init.signal, AbortSignal.timeout(30_000)])
+        : AbortSignal.timeout(30_000),
+      headers: {
+        "x-api-key": getApiKey(),
+        Accept: "application/json",
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...init.headers,
+      },
+      cache: "no-store",
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      throw new ComposioError("Composio took too long to respond. Please try again.", 504);
+    }
+    throw error;
+  }
 
   const body = await response.text();
   let payload: unknown;
@@ -96,10 +107,11 @@ async function composioRequest(path: string, init: RequestInit = {}) {
   return requestComposioJson(`${COMPOSIO_API_URL}${path}`, init);
 }
 
-async function createComposioSession(userId: string, mcp: boolean) {
+async function createComposioSession(userId: string, mcp: boolean, signal?: AbortSignal) {
   const payload = await composioRequest("/session", {
     method: "POST",
     body: JSON.stringify({ user_id: userId, ...(mcp ? { mcp: true } : {}) }),
+    signal,
   });
   if (typeof payload.session_id !== "string" || !payload.session_id) {
     throw new ComposioError("Composio did not return a session ID.");
@@ -107,8 +119,8 @@ async function createComposioSession(userId: string, mcp: boolean) {
   return payload.session_id;
 }
 
-async function createMcpSession(userId: string) {
-  return createComposioSession(userId, true);
+async function createMcpSession(userId: string, signal?: AbortSignal) {
+  return createComposioSession(userId, true, signal);
 }
 
 export async function createComposioChatSession(userId: string) {
@@ -322,8 +334,8 @@ function normalizeToolkit(value: unknown): ComposioToolkit | null {
   };
 }
 
-export async function listComposioToolkits(userId: string) {
-  const sessionId = await createMcpSession(userId);
+export async function listComposioToolkits(userId: string, signal?: AbortSignal) {
+  const sessionId = await createMcpSession(userId, signal);
   const toolkits: ComposioToolkit[] = [];
   let cursor: string | null = null;
   let pageCount = 0;
@@ -333,6 +345,7 @@ export async function listComposioToolkits(userId: string) {
     if (cursor) query.set("cursor", cursor);
     const payload = await composioRequest(
       `/session/${encodeURIComponent(sessionId)}/toolkits?${query.toString()}`,
+      { signal },
     );
     if (!Array.isArray(payload.items)) {
       throw new ComposioError("Composio did not return an app connector list.");
@@ -389,6 +402,7 @@ export async function listComposioToolkits(userId: string) {
       });
       const accountPayload = await requestComposioJson(
         `${COMPOSIO_CATALOG_URL.replace("/api/v3.1", "/api/v3")}/connected_accounts?${accountQuery.toString()}`,
+        { signal },
       );
       const accounts = Array.isArray(accountPayload.items)
         ? accountPayload.items
@@ -414,7 +428,10 @@ export async function listComposioToolkits(userId: string) {
           toolkit.accountId = accountId;
         }
       });
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || (error instanceof Error && error.name === "TimeoutError")) {
+        throw error;
+      }
       // The toolkit payload may already include account IDs; uninstall remains
       // unavailable for the rare response that has neither.
     }

@@ -47,6 +47,7 @@ type Message = {
   pendingAction?: ComposioPendingAction;
   imageUrl?: string;
   imageStoragePath?: string;
+  imageReferenceDataUrl?: string;
   imageDescription?: string;
   imageSearchResults?: SearchedImageResult[];
   file?: {
@@ -1215,10 +1216,14 @@ export default function ChatWindow() {
     void (async () => {
       try {
         const token = await getAccessTokenSilently();
-        const response = await fetch("/api/composio/toolkits", {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        });
+        const response = await fetch(
+          "/api/composio/toolkits",
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+            signal: AbortSignal.timeout(30_000),
+          },
+        );
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Could not load app connectors.");
         if (!Array.isArray(data.toolkits)) throw new Error("The app connector response was invalid.");
@@ -1239,7 +1244,13 @@ export default function ChatWindow() {
           );
         }
       } catch (error) {
-        if (!cancelled) setIntegrationError(getErrorMessage(error));
+        if (!cancelled) {
+          setIntegrationError(
+            error instanceof Error && error.name === "TimeoutError"
+              ? "Loading app connectors timed out. Please try again."
+              : getErrorMessage(error),
+          );
+        }
       } finally {
         if (!cancelled) setIsLoadingIntegrations(false);
       }
@@ -1432,14 +1443,30 @@ export default function ChatWindow() {
     const history = histories.find((item) => item.id === image.historyId);
     if (history) loadHistory(history.id);
     else createNewChat("teller");
-    setImageEditTarget({
-      role: "assistant",
-      content: "Here’s the image you asked for.",
-      imageUrl: image.imageUrl,
-      imageStoragePath: `postgres:${image.id}`,
-    });
-    setImageEditPrompt("");
-    setIsImageHistoryOpen(false);
+    void (async () => {
+      try {
+        const response = await fetch(image.imageUrl);
+        const blob = await response.blob();
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => typeof reader.result === "string"
+            ? resolve(reader.result)
+            : reject(new Error("The saved image could not be read."));
+          reader.onerror = () => reject(new Error("The saved image could not be read."));
+          reader.readAsDataURL(blob);
+        });
+        setImageEditTarget({
+          role: "assistant",
+          content: "Here’s the image you asked for.",
+          imageUrl: image.imageUrl,
+          imageReferenceDataUrl: dataUrl,
+        });
+        setImageEditPrompt("");
+        setIsImageHistoryOpen(false);
+      } catch (error) {
+        setGeneratedImagesError(getErrorMessage(error));
+      }
+    })();
   }
 
   function openTools() {
@@ -1816,11 +1843,13 @@ export default function ChatWindow() {
             historyId: requestHistoryId,
             ...(hasImageUpload ? { referenceImage: requestFile?.dataUrl } : {}),
             ...((shouldEditGeneratedImage || shouldCreateImageVariation) && previousGeneratedImage
-              ? previousGeneratedImage.imageStoragePath?.startsWith("postgres:")
-                ? { referenceImageStoragePath: previousGeneratedImage.imageStoragePath }
-                : previousGeneratedImage.imageUrl
-                  ? { referenceImage: previousGeneratedImage.imageUrl }
-                  : {}
+              ? previousGeneratedImage.imageReferenceDataUrl
+                ? { referenceImage: previousGeneratedImage.imageReferenceDataUrl }
+                : previousGeneratedImage.imageStoragePath?.startsWith("postgres:")
+                  ? { referenceImageStoragePath: previousGeneratedImage.imageStoragePath }
+                  : previousGeneratedImage.imageUrl
+                    ? { referenceImage: previousGeneratedImage.imageUrl }
+                    : {}
               : {}),
           }),
         });
