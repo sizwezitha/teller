@@ -7,14 +7,14 @@ import {
   ArrowUp,
   ArrowLeft,
   BrainCircuit,
-  CalendarDays,
   Check,
-  ChevronDown,
+  ChevronRight,
   Download,
   Images,
   LayoutGrid,
   LoaderCircle,
   Mic,
+  MapPin,
   Pencil,
   Paperclip,
   PanelLeftClose,
@@ -1071,12 +1071,15 @@ export default function ChatWindow() {
           const data = await historyResponse.json();
           if (!Array.isArray(data.history)) throw new Error("Invalid remote history.");
           const remoteHistories = data.history as HistoryItem[];
-          if (remoteHistories.length) {
+          const mainAgentHistory = remoteHistories.find(
+            (history) => getHistoryAgent(history.agent) === "teller",
+          );
+          if (mainAgentHistory) {
             setHistories(remoteHistories);
-            selectHistory(remoteHistories[0].id);
-            setMessages(remoteHistories[0].messages);
-            setActiveAgent(getHistoryAgent(remoteHistories[0].agent));
-            setActiveMapQuery(typeof remoteHistories[0].mapQuery === "string" ? remoteHistories[0].mapQuery : "");
+            selectHistory(mainAgentHistory.id);
+            setMessages(mainAgentHistory.messages);
+            setActiveAgent("teller");
+            setActiveMapQuery("");
           } else {
             const initialMessages: Message[] = [
               {
@@ -1091,7 +1094,7 @@ export default function ChatWindow() {
               messages: initialMessages,
               updatedAt: Date.now(),
             };
-            setHistories([initial]);
+            setHistories([initial, ...remoteHistories]);
             selectHistory(initial.id);
             setMessages(initialMessages);
             setActiveAgent("teller");
@@ -1249,7 +1252,11 @@ export default function ChatWindow() {
 
   function switchMode(mode: AgentMode) {
     setIsModeMenuOpen(false);
-    if (mode === activeAgent) return;
+    setIsExploreMenuOpen(false);
+    if (mode === activeAgent) {
+      setIsSidebarOpen(false);
+      return;
+    }
     const modeHistory = histories.find((history) => getHistoryAgent(history.agent) === mode);
     if (!modeHistory) {
       createNewChat(mode);
@@ -2444,6 +2451,17 @@ export default function ChatWindow() {
             <div className="space-y-2">
               <button
                 type="button"
+                onClick={() => switchMode("teller")}
+                aria-current={activeAgent === "teller" ? "page" : undefined}
+                className={`chat-sidebar-page-button flex w-full items-center gap-2 rounded-lg px-4 py-2 text-left font-medium transition hover:bg-neutral-800 ${
+                  activeAgent === "teller" ? "bg-neutral-800 text-white" : "text-neutral-300"
+                }`}
+              >
+                <Sparkles size={18} aria-hidden="true" />
+                <span className="flex-1">Main agent</span>
+              </button>
+              <button
+                type="button"
                 onClick={openGeneratedImageHistory}
                 aria-current={isImageHistoryOpen ? "page" : undefined}
                 className={`chat-sidebar-page-button flex w-full items-center gap-2 rounded-lg px-4 py-2 text-left font-medium transition hover:bg-neutral-800 ${
@@ -2476,36 +2494,58 @@ export default function ChatWindow() {
                   }`}
                 >
                   <LayoutGrid size={18} aria-hidden="true" />
-                  <span className="flex-1">Explore</span>
-                  <ChevronDown
-                    size={16}
-                    aria-hidden="true"
-                    className={`transition-transform ${isExploreMenuOpen ? "rotate-180" : ""}`}
-                  />
+                  <span className="flex-1">Explore agents</span>
+                  <ChevronRight size={16} aria-hidden="true" />
                 </button>
                 {isExploreMenuOpen && (
                   <div
                     id="explore-agent-menu"
                     role="menu"
                     aria-label="Explore agents"
-                    className="absolute left-0 top-full z-20 mt-1 w-full rounded-xl border border-neutral-700 bg-neutral-900 p-1.5 shadow-xl"
+                    className="fixed right-2 top-1/4 z-50 w-max max-w-[calc(100vw-1rem)] rounded-xl border border-neutral-700 bg-neutral-900 p-1 shadow-xl md:absolute md:left-full md:right-auto md:top-0 md:ml-2"
                   >
                     {([
-                      { mode: "maps", label: "CyberMaps", description: "Google Maps agent" },
-                      { mode: "monday", label: "monday.com", description: "Monday.com agent" },
-                    ] as const).map(({ mode, label, description }) => (
+                      {
+                        mode: "maps",
+                        label: "CyberMaps",
+                        description: "Google Maps agent",
+                        Icon: MapPin,
+                        iconUrl: null,
+                        iconClassName: "bg-sky-500/10 text-sky-300",
+                      },
+                      {
+                        mode: "monday",
+                        label: "monday.com",
+                        description: "Monday.com agent",
+                        Icon: null,
+                        iconUrl: "https://www.google.com/s2/favicons?domain=monday.com&sz=128",
+                        iconClassName: "bg-violet-500/10 text-violet-300",
+                      },
+                    ] as const).map(({ mode, label, description, Icon, iconUrl, iconClassName }) => (
                       <button
                         key={mode}
                         type="button"
                         role="menuitem"
-                        onClick={() => {
-                          setIsExploreMenuOpen(false);
-                          createNewChat(mode);
-                        }}
-                        className="flex w-full flex-col rounded-lg px-3 py-2 text-left transition hover:bg-neutral-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+                        onClick={() => switchMode(mode)}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition hover:bg-neutral-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
                       >
-                        <span className="text-sm font-medium text-neutral-100">{label}</span>
-                        <span className="text-xs text-neutral-400">{description}</span>
+                        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${iconClassName}`}>
+                          {Icon ? (
+                            <Icon size={16} aria-hidden="true" />
+                          ) : (
+                            <img
+                              src={iconUrl ?? ""}
+                              alt=""
+                              aria-hidden="true"
+                              className="h-5 w-5 object-contain"
+                              loading="lazy"
+                            />
+                          )}
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-sm font-medium text-neutral-100">{label}</span>
+                          <span className="block text-xs text-neutral-400">{description}</span>
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -2696,13 +2736,25 @@ export default function ChatWindow() {
                 <Sparkles size={18} aria-hidden="true" />
               </span>
               <div className="leading-tight">
-                <div className="text-sm font-semibold">Grope</div>
+                <div className="text-sm font-semibold">{activeAgentName}</div>
                 <div className="text-xs text-neutral-400">
-                  {hasSession ? "Powerful AI assistance" : "AI assistance"}
+                  {activeAgent === "teller"
+                    ? hasSession ? "Powerful AI assistance" : "AI assistance"
+                    : "Explore agent · separate chat history"}
                 </div>
               </div>
             </div>
             <div className="flex items-center gap-2">
+              {activeAgent !== "teller" && (
+                <button
+                  type="button"
+                  onClick={() => switchMode("teller")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 px-3 py-2 text-sm text-neutral-200 transition hover:border-neutral-500 hover:bg-neutral-800 hover:text-white"
+                >
+                  <ArrowLeft size={16} aria-hidden="true" />
+                  Back to main agent
+                </button>
+              )}
               {hasSession && planName === "Free" && (
                 <PayPalUpgradeButton
                   plan="pro-monthly"
@@ -3379,9 +3431,9 @@ export default function ChatWindow() {
           </div>
         </div>
 
-        <div className="sticky bottom-3 z-20 px-3 py-2 sm:px-6 sm:py-3">
-          <div className="mx-auto max-w-3xl">
-            <div className="rounded-[2rem] border border-neutral-700/80 bg-neutral-900/95 p-2 shadow-[0_16px_48px_rgba(0,0,0,0.45)] backdrop-blur-2xl transition-colors focus-within:border-neutral-500">
+        <div className="sticky bottom-0 z-20 px-2 py-1.5 sm:bottom-3 sm:px-6 sm:py-3">
+          <div className="mx-auto w-full min-w-0 max-w-3xl">
+            <div className="rounded-2xl border border-neutral-700/80 bg-neutral-900/95 p-1.5 shadow-[0_16px_48px_rgba(0,0,0,0.45)] backdrop-blur-2xl transition-colors focus-within:border-neutral-500 sm:rounded-[2rem] sm:p-2">
                 {pendingFile && (
                   <div className="mb-1 flex min-w-0 items-center gap-2 px-3 pt-1 text-xs text-neutral-300">
                     <Paperclip size={14} aria-hidden="true" />
@@ -3397,7 +3449,7 @@ export default function ChatWindow() {
                     </button>
                   </div>
                 )}
-                <div className="flex min-w-0 items-end gap-2">
+                <div className="flex min-w-0 items-end gap-1 sm:gap-2">
                 <div className="relative order-1 shrink-0 self-center">
                   <input
                     ref={fileInputRef}
@@ -3410,7 +3462,7 @@ export default function ChatWindow() {
                     type="button"
                     onClick={() => setIsAttachmentMenuOpen((open) => !open)}
                     disabled={!hasSession || loading}
-                    className="flex h-11 w-11 items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-neutral-800 hover:text-white disabled:cursor-not-allowed disabled:bg-neutral-800 disabled:text-neutral-600 disabled:opacity-60"
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-neutral-800 hover:text-white disabled:cursor-not-allowed disabled:bg-neutral-800 disabled:text-neutral-600 disabled:opacity-60 sm:h-11 sm:w-11"
                     aria-label="Add attachment"
                     aria-haspopup="menu"
                     aria-expanded={isAttachmentMenuOpen}
@@ -3438,7 +3490,7 @@ export default function ChatWindow() {
 
                 {isRecording || isTranscribing ? (
                   <div
-                    className="order-3 flex h-11 min-w-0 flex-1 items-center gap-3 px-2 text-sm text-neutral-300"
+                    className="order-3 flex h-10 min-w-0 flex-1 items-center gap-2 px-1 text-sm text-neutral-300 sm:h-11 sm:gap-3 sm:px-2"
                     role="status"
                     aria-live="polite"
                   >
@@ -3464,7 +3516,7 @@ export default function ChatWindow() {
                   <textarea
                     ref={promptInputRef}
                     rows={1}
-                    className="order-3 max-h-[45vh] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-2 py-3 text-sm leading-5 text-white outline-none placeholder:text-neutral-500"
+                    className="order-3 max-h-[30dvh] min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-sm leading-5 text-white outline-none placeholder:text-neutral-500 sm:max-h-[45vh] sm:min-h-11 sm:px-2 sm:py-3"
                     placeholder="Ask Grope anything..."
                     value={input}
                     disabled={loading}
@@ -3483,7 +3535,7 @@ export default function ChatWindow() {
                   type="button"
                   onClick={toggleVoiceInput}
                   disabled={(!hasSession && !isRecording) || loading || isStartingRecording || isTranscribing}
-                  className={`order-4 flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:bg-neutral-700 disabled:text-neutral-400 ${isRecording ? "bg-red-500 text-white hover:bg-red-400" : "text-neutral-300 hover:bg-neutral-800 hover:text-white"}`}
+                  className={`order-4 flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:bg-neutral-700 disabled:text-neutral-400 sm:h-11 sm:w-11 ${isRecording ? "bg-red-500 text-white hover:bg-red-400" : "text-neutral-300 hover:bg-neutral-800 hover:text-white"}`}
                   aria-label={isStartingRecording ? "Starting microphone" : isRecording ? "Stop recording" : "Transcribe voice input"}
                   title={isStartingRecording ? "Starting microphone" : isRecording ? "Stop recording" : "Transcribe voice input"}
                   aria-pressed={isRecording}
@@ -3496,7 +3548,7 @@ export default function ChatWindow() {
                   type="button"
                   onClick={() => setThinkMode((enabled) => !enabled)}
                   disabled={loading}
-                  className={`order-5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  className={`order-5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 sm:h-11 sm:w-11 ${
                     thinkMode
                       ? "bg-sky-400 text-neutral-950 shadow-[0_0_16px_rgba(56,189,248,0.35)] hover:bg-sky-300"
                       : "text-neutral-300 hover:bg-neutral-800 hover:text-white"
@@ -3511,7 +3563,7 @@ export default function ChatWindow() {
                   type="button"
                   onClick={() => loading ? stopActiveRequest() : void sendMessage()}
                   disabled={!loading && (isTranscribing || (!input.trim() && !pendingFile))}
-                  className={`order-6 flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:bg-neutral-700 disabled:text-neutral-400 ${loading ? "bg-neutral-700 text-neutral-100 hover:bg-neutral-600" : "bg-white text-neutral-950 hover:bg-neutral-200"}`}
+                  className={`order-6 flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:bg-neutral-700 disabled:text-neutral-400 sm:h-11 sm:w-11 ${loading ? "bg-neutral-700 text-neutral-100 hover:bg-neutral-600" : "bg-white text-neutral-950 hover:bg-neutral-200"}`}
                   aria-label={loading ? (isGeneratingImage ? "Stop image generation" : "Stop response") : "Send message"}
                   title={loading ? (isGeneratingImage ? "Stop image generation" : "Stop response") : "Send message"}
                 >
@@ -3534,7 +3586,7 @@ export default function ChatWindow() {
         )}
       </main>
       {imageEditTarget && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/85 p-0 backdrop-blur-sm sm:p-4">
           <section
             role="dialog"
             aria-modal="true"
@@ -3545,7 +3597,7 @@ export default function ChatWindow() {
                 setImageEditPrompt("");
               }
             }}
-            className="flex max-h-[94vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-neutral-900 shadow-2xl"
+            className="flex h-dvh max-h-dvh w-full flex-col overflow-hidden bg-neutral-900 shadow-2xl sm:h-full sm:max-h-[94dvh] sm:max-w-5xl sm:rounded-2xl sm:border sm:border-white/10"
           >
             <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
               <h2 id="image-edit-dialog-title" className="text-sm font-semibold text-white">Edit image</h2>
@@ -3562,11 +3614,11 @@ export default function ChatWindow() {
                 <X size={18} aria-hidden="true" />
               </button>
             </div>
-            <div className="min-h-0 overflow-auto p-3 sm:p-5">
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2 sm:p-5">
               <img
                 src={imageEditTarget.imageUrl}
                 alt={imageEditTarget.imageDescription || "Image selected for editing"}
-                className="mx-auto max-h-[min(68vh,720px)] max-w-full object-contain"
+                className="max-h-full max-w-full object-contain"
               />
             </div>
             <form
@@ -3574,7 +3626,7 @@ export default function ChatWindow() {
                 event.preventDefault();
                 void submitImageEdit();
               }}
-              className="border-t border-white/10 p-4"
+              className="shrink-0 border-t border-white/10 p-4"
             >
               <label htmlFor="image-edit-prompt" className="mb-2 block text-xs font-medium text-neutral-300">
                 Describe the changes you want
