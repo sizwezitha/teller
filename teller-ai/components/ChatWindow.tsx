@@ -1254,7 +1254,7 @@ export default function ChatWindow() {
       } finally {
         if (!cancelled) setIsLoadingIntegrations(false);
       }
-    });
+    })();
 
     return () => {
       cancelled = true;
