@@ -15,16 +15,18 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Teller",
-  description: "Teller — conversational assistant for research, writing, and coding",
+  title: "T",
+  applicationName: "T",
+  description: "T — conversational assistant for research, writing, and coding",
   icons: {
     icon: "/favicon.png",
     shortcut: "/favicon.png",
     apple: "/apple-touch-icon.png",
   },
   openGraph: {
-    title: "Teller",
-    description: "Teller — conversational assistant for research, writing, and coding",
+    title: "T",
+    siteName: "T",
+    description: "T — conversational assistant for research, writing, and coding",
     images: "/favicon.png",
   },
 };

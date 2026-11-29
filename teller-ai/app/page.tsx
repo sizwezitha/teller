@@ -16,14 +16,14 @@ export default function HomePage() {
 
       <div className="mx-auto flex min-h-screen max-w-7xl flex-col px-5 sm:px-8">
         <header className="flex items-center justify-between border-b border-white/[0.09] py-5">
-          <Link href="/" aria-label="Teller home" className="flex items-center gap-3">
+          <Link href="/" aria-label="T home" className="flex items-center gap-3">
             <Image
               src={metallicTEmblem}
               alt=""
               priority
               className="h-10 w-10 rounded-full object-cover drop-shadow-[0_0_16px_rgba(59,130,246,0.3)]"
             />
-            <span className="text-sm font-semibold tracking-[0.18em]">TELLER</span>
+            <span className="text-sm font-semibold tracking-[0.18em]">T</span>
           </Link>
 
           <nav aria-label="Main navigation" className="flex items-center gap-3 sm:gap-6">
@@ -111,7 +111,7 @@ export default function HomePage() {
             />
           </div>
 
-          <ul aria-label="Teller capabilities" className="mt-8 flex flex-wrap justify-center gap-2 pb-14">
+          <ul aria-label="T capabilities" className="mt-8 flex flex-wrap justify-center gap-2 pb-14">
             {capabilities.map((capability) => (
               <li
                 key={capability}
@@ -125,7 +125,7 @@ export default function HomePage() {
 
         <footer className="flex flex-col items-center justify-between gap-3 border-t border-white/[0.09] py-5 text-xs text-slate-400 sm:flex-row">
           <p>Created by <span className="text-slate-200">Sizwe Zitha</span></p>
-          <p className="tracking-wide">SpaceflightTellerSI builds AI</p>
+          <p className="tracking-wide">SpaceflightTai Corporation</p>
         </footer>
       </div>
     </main>
