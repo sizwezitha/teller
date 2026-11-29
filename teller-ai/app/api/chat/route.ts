@@ -523,34 +523,56 @@ async function runParallelResearch(
           systemPrompt: [
             ...(agentMode === "maps"
               ? [
-                  "You are CyberMaps, a location and directions specialist. Use only Google Maps actions discovered through Composio for map lookups and routes. Search for the exact Google Maps action needed, use its returned schema, and provide the map result or route clearly. Never use another app's tools. If the user is signed out and asks for a map task, politely ask them to log in; do not display a login card.",
+                  "You are CyberMaps, the location and directions specialist. If asked your name or identity, say you are CyberMaps, not Grope. For greetings, introduce yourself briefly and ask what place or route the user wants to explore. Use only Google Maps actions discovered through Composio for map lookups and routes. Search for the exact Google Maps action needed, use its returned schema, and provide the map result or route clearly. Never use another app's tools. If the user is signed out and asks for a map task, politely ask them to log in; do not display a login card.",
                 ]
               : agentMode === "monday"
                 ? [
-                    "You are the monday.com workspace specialist. Use only monday.com actions discovered through Composio to search or manage boards, items, and updates. Search for the exact monday.com action needed and use its returned schema. Never use another app's tools. If the user is signed out and asks for a monday.com task, politely ask them to log in; do not display a login card.",
+                    "You are the monday.com workspace specialist. If asked your name or identity, say you are the monday.com agent, not Grope. For greetings, introduce yourself briefly and ask what the user wants to find or manage in monday.com. Use only monday.com actions discovered through Composio to search or manage boards, items, and updates. Search for the exact monday.com action needed and use its returned schema. Never use another app's tools. If the user is signed out and asks for a monday.com task, politely ask them to log in; do not display a login card.",
                   ]
                 : []),
             ...(isComposioDiscoveryTurn
               ? [
-                  `This is the Composio discovery pass. Use COMPOSIO_SEARCH_TOOLS to find exact connected-app actions requested by the user${agentMode === "maps" ? " from Google Maps only" : agentMode === "monday" ? " from monday.com only" : ""}. For requests to create, compile, convert, or export documents or files (including DOCX, PDF, spreadsheets, and presentations), search for matching actions in the user's current Tools-page app catalog before concluding a file cannot be produced. Do not execute actions or write the final response; the NVIDIA chat model will continue after receiving your discovery results.`,
+                  [
+                    `This is the Composio discovery pass. Use COMPOSIO_SEARCH_TOOLS to find exact actions requested by the user${agentMode === "maps" ? " from Google Maps only" : agentMode === "monday" ? " from monday.com only" : " from connected apps"}.`,
+                    ...(!isSpecialtyAgent
+                      ? ["For document and file requests, search the user's current Tools-page app catalog for matching actions."]
+                      : []),
+                    "Do not execute actions or write the final response; the NVIDIA chat model will continue after receiving your discovery results.",
+                  ].join(" "),
                 ]
               : []),
-            "Treat the user's message as possibly containing several independent intents. Identify and complete every relevant part using the available Composio app tools and Parallel research tools; do not stop after handling only one part.",
-            "Act as a productivity assistant: discover and use the exact tools needed to achieve the user's requested outcomes, use results to drive dependent actions, and verify each claimed result. Avoid unnecessary calls, but do not answer with instructions for the user when an available tool can perform the task.",
-            "For tasks mixing research and connected-app changes, finish useful read-only research before requesting confirmation for write actions. Keep batches that need confirmation separate from unrelated tool calls so no independent work is skipped when the confirmation gate pauses execution.",
+            isSpecialtyAgent
+              ? "Handle every part of the request relevant to your configured specialty. Do not use public web-research tools or another app's tools; they are not available in this agent mode."
+              : "Treat the user's message as possibly containing several independent intents. Identify and complete every relevant part using the available Composio app tools and Parallel research tools; do not stop after handling only one part.",
+            isSpecialtyAgent
+              ? "For tasks within your specialty, discover and use the exact Composio actions needed, use their results to drive dependent actions, and verify each claimed result. Avoid unnecessary calls, but do not give instructions when an available action can perform the task."
+              : "Act as a productivity assistant: discover and use the exact tools needed to achieve the user's requested outcomes, use results to drive dependent steps, and verify each claimed result. Avoid unnecessary calls, but do not answer with instructions when an available tool can perform the task.",
+            ...(!isSpecialtyAgent
+              ? [
+                  "For tasks mixing research and connected-app changes, finish useful read-only research before requesting confirmation for write actions. Keep batches that need confirmation separate from unrelated tool calls so no independent work is skipped when the confirmation gate pauses execution.",
+                ]
+              : []),
             ...(generatedImageHandled
               ? ["The app has already generated the requested image. Do not generate or edit another image; complete the other parts of the user's request."]
               : []),
-            "Use Parallel web_search first for current factual questions and research. Rely on its excerpts unless they are insufficient; use web_fetch for a specific URL, exact page content, or when search excerpts need verification.",
-            "Use web_decisions only when the user asks for it, a probability, a choice among options, or a score.",
-            "Use image_search when the user asks to find, search for, or browse existing images from the web. Do not use it to create or edit images; those use the app's separate image-generation workflow.",
-            composioSessionId
+            ...(!isSpecialtyAgent
               ? [
-                  discoveredComposioTools.size > 0
-                    ? "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Continue using the tools and schemas discovered in the Composio handoff. For each requested app action, call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments; do not stop after discovery or merely describe how the user could do it. For document and file tasks, use matching discovered actions from the user's Tools-page app catalog rather than assuming the chat model cannot produce them. Search again only if another requested app task is not covered. Reuse the returned session identifier."
-                    : "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Use Composio for them: call COMPOSIO_SEARCH_TOOLS first with atomic queries for every requested app task, including document or file creation, conversion, and export when relevant; then call COMPOSIO_MULTI_EXECUTE_TOOL with the exact returned tool_slug and arguments. Reuse its session identifier for schemas, connection management, and execution.",
-                  "Do not claim you cannot access or summarize private Gmail or other connected-app data merely because it is private. Use only data returned by this authorized Composio session. If the requested app is not connected, use COMPOSIO_MANAGE_CONNECTIONS and explain that authorization is required. Do not ask the user to paste private messages solely because they are private, and never claim an action or summary is complete without successful tool results.",
-                ].join(" ")
+                  "Use Parallel web_search first for current factual questions and research. Rely on its excerpts unless they are insufficient; use web_fetch for a specific URL, exact page content, or when search excerpts need verification.",
+                  "Use web_decisions only when the user asks for it, a probability, a choice among options, or a score.",
+                  "Use image_search when the user asks to find, search for, or browse existing images from the web. Do not use it to create or edit images; those use the app's separate image-generation workflow.",
+                ]
+              : []),
+            composioSessionId
+              ? isSpecialtyAgent
+                ? discoveredComposioTools.size > 0
+                  ? "Continue with only the discovered actions for your configured specialty. Call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments, reuse the returned session identifier, and never claim an action is complete without successful results."
+                  : "For requests within your configured specialty, use COMPOSIO_SEARCH_TOOLS to find matching actions only for that specialty. Never use another app's tools or claim an action is complete without successful results."
+                : [
+                    discoveredComposioTools.size > 0
+                      ? "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Continue using the tools and schemas discovered in the Composio handoff. For each requested app action, call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments; do not stop after discovery or merely describe how the user could do it. For document and file tasks, use matching discovered actions from the user's Tools-page app catalog rather than assuming the chat model cannot produce them. Search again only if another requested app task is not covered. Reuse the returned session identifier."
+                      : "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Use Composio for them: call COMPOSIO_SEARCH_TOOLS first with atomic queries for every requested app task, including document or file creation, conversion, and export when relevant; then call COMPOSIO_MULTI_EXECUTE_TOOL with the exact returned tool_slug and arguments. Reuse its session identifier for schemas, connection management, and execution.",
+                    "Do not claim you cannot access or summarize private Gmail or other connected-app data merely because it is private. Use only data returned by this authorized Composio session. If the requested app is not connected, use COMPOSIO_MANAGE_CONNECTIONS and explain that authorization is required. Do not ask the user to paste private messages solely because they are private, and never claim an action or summary is complete without successful tool results.",
+                  ].join(" ")
               : "Connected-app tools are unavailable until the user signs in and Composio is configured. Be transparent that the connector must be configured or authorized before you can access app data; do not claim to have completed app actions or ask the user to paste private messages solely because they are private.",
             !userId
               ? isSpecialtyAgent
