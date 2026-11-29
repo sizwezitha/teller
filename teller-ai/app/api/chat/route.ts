@@ -66,6 +66,8 @@ const COMPOSIO_META_TOOL_SLUGS = [
   "COMPOSIO_MULTI_EXECUTE_TOOL",
 ];
 type ChatAgent = "teller" | "maps" | "monday";
+const SHORT_AFFIRMATIVE_REPLY =
+  /^(?:(?:yes|yeah|yep|sure)(?:[, ]+please)?|please(?: do)?|go ahead|do (?:it|that)|that works|sounds good|approved|confirm(?:ed)?|proceed|continue|let['’]s do it)[.! ]*$/i;
 
 function getGoogleMapsApiKeyArgument(schema: unknown) {
   if (!isRecord(schema)) return null;
@@ -407,8 +409,20 @@ async function runParallelResearch(
   const isMapsAgent = agentMode === "maps";
   const isSpecialtyAgent = agentMode !== "teller";
   const latestUserMessage = [...messages].reverse().find((message) => message.role === "user");
+  const latestUserContent = typeof latestUserMessage?.content === "string"
+    ? latestUserMessage.content
+    : "";
+  const latestUserIndex = latestUserMessage ? messages.lastIndexOf(latestUserMessage) : -1;
+  const precedingMessage = latestUserIndex > 0 ? messages[latestUserIndex - 1] : null;
+  const previousAssistantContext =
+    SHORT_AFFIRMATIVE_REPLY.test(latestUserContent) &&
+    precedingMessage?.role === "assistant" &&
+    typeof precedingMessage.content === "string"
+      ? precedingMessage.content
+      : undefined;
   const toolIntent = await classifyToolIntent(
-    typeof latestUserMessage?.content === "string" ? latestUserMessage.content : "",
+    latestUserContent,
+    previousAssistantContext,
   );
   const needsParallelTools = !isSpecialtyAgent &&
     (toolIntent === "PARALLEL_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO");
