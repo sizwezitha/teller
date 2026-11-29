@@ -37,7 +37,8 @@ export function inferToolIntentHeuristic(prompt: string): ToolIntent {
   if (!text) return "CHAT_ONLY";
 
   const composioIntent =
-    /\b(?:gmail|outfit|calendar|notion|slack|github|drive|docs?|sheets?|spreadsheets?|email|inbox|send|schedule|create|add|update|delete|post|upload|download|export|convert|draft|meeting|reminder|connected app|integration|connector)\b/i.test(text);
+    /\b(?:gmail|google mail|outlook|calendar|notion|slack|github|drive|docs?|sheets?|spreadsheets?|monday(?:\.com)?|asana|trello|clickup|airtable|dropbox|onedrive|email|inbox|send|schedule|create|add|update|delete|post|upload|download|export|convert|draft|meeting|reminder|connected app|integration|connector)\b/i.test(text) ||
+    /\b(?:generate|create|make|build|write|save|export|convert|upload|download)\b[\s\S]{0,80}\b(?:documents?|files?|reports?|spreadsheets?|presentations?|pdf|docx|xlsx|pptx)\b/i.test(text);
   const parallelIntent =
     /\b(?:latest|today|current|recent|news|weather|price|prices|stock|search|research|look up|find|browse|compare|sources?|online|web|internet|image search|find (?:an?|the)? ?(?:image|photo|picture)|show me (?:an?|the)? ?(?:image|photo|picture))\b/i.test(text);
 
@@ -47,15 +48,13 @@ export function inferToolIntentHeuristic(prompt: string): ToolIntent {
   return "CHAT_ONLY";
 }
 
-function hasExplicitComposioIntent(prompt: string) {
-  const action = /\b(?:check|read|search|summari[sz]e|review|list|show|open|look(?:\s+at|\s+up)?|fetch|retrieve|find|create|generate|write|draft|compose|send|schedule|manage|add|update|delete|post|upload|download|export|convert|assign|move)\b/i;
-  const mailboxReadAction = /\b(?:check|read|search|summari[sz]e|review|list|show|open|look(?:\s+at|\s+up)?|fetch|retrieve|find)\b/i;
-  const connectedApp = /\b(?:gmail|google mail|outlook|microsoft 365|monday(?:\.com)?|slack|notion|calendar|google drive|google docs?|google sheets?|drive|docs?|sheets?|spreadsheets?|airtable|asana|jira|github|salesforce|hubspot|dropbox|onedrive|trello|zoom|connected apps?|integrations?|connectors?)\b/i;
-  const mailbox = /\b(?:(?:my|our|the)\s+)?(?:inbox|emails?|mailbox)\b/i;
-
-  const appAction = action.test(prompt) && connectedApp.test(prompt);
-  const mailboxRead = mailboxReadAction.test(prompt) && mailbox.test(prompt);
-  return appAction || mailboxRead;
+function combineToolIntents(first: ToolIntent, second: ToolIntent): ToolIntent {
+  const needsComposio = first.includes("COMPOSIO") || second.includes("COMPOSIO");
+  const needsParallel = first.includes("PARALLEL") || second.includes("PARALLEL");
+  if (needsComposio && needsParallel) return "PARALLEL_AND_COMPOSIO";
+  if (needsComposio) return "COMPOSIO_ONLY";
+  if (needsParallel) return "PARALLEL_ONLY";
+  return "CHAT_ONLY";
 }
 
 export async function classifyToolIntent(
@@ -63,8 +62,7 @@ export async function classifyToolIntent(
 ): Promise<ToolIntent> {
   if (!prompt.trim()) return "CHAT_ONLY";
 
-  const explicitComposioIntent = hasExplicitComposioIntent(prompt);
-
+  const heuristicIntent = inferToolIntentHeuristic(prompt);
   try {
     const response = await callNvidiaModelCompletion<ChatCompletionResponse>({
       messages: [
@@ -96,20 +94,11 @@ export async function classifyToolIntent(
       classification === "COMPOSIO_ONLY" ||
       classification === "PARALLEL_AND_COMPOSIO"
     ) {
-      if (explicitComposioIntent && classification === "CHAT_ONLY") return "COMPOSIO_ONLY";
-      if (explicitComposioIntent && classification === "PARALLEL_ONLY") {
-        return "PARALLEL_AND_COMPOSIO";
-      }
-      return classification;
+      return combineToolIntents(classification, heuristicIntent);
     }
   } catch {
     // A provider or network failure must not prevent normal chat completion.
   }
 
-  const inferredIntent = inferToolIntentHeuristic(prompt);
-  if (explicitComposioIntent && inferredIntent === "CHAT_ONLY") return "COMPOSIO_ONLY";
-  if (explicitComposioIntent && inferredIntent === "PARALLEL_ONLY") {
-    return "PARALLEL_AND_COMPOSIO";
-  }
-  return inferredIntent;
+  return heuristicIntent;
 }
