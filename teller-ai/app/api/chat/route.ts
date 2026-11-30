@@ -436,7 +436,7 @@ async function runParallelResearch(
   if (!isSpecialtyAgent && toolIntent === "COMPOSIO_ONLY") {
     if (!userId) {
       return {
-        reply: "Please sign in and connect Gmail from Tools before I can access your emails. No messages have been fetched.",
+        reply: "Please sign in and connect the requested app from Tools before I can complete this connected-app task. No app data has been accessed and no changes have been made.",
         commandChoices: [] as string[],
         imageSearchResults: [] as ParallelImageSearchResult[],
         googleMapsEmbedUrl: null,
@@ -444,7 +444,7 @@ async function runParallelResearch(
     }
     if (!isComposioConfigured()) {
       return {
-        reply: "Connected-app access is not configured on this server, so I could not access Gmail. No messages have been fetched.",
+        reply: "Connected-app access is not configured on this server, so I could not complete this task. No app data has been accessed and no changes have been made.",
         commandChoices: [] as string[],
         imageSearchResults: [] as ParallelImageSearchResult[],
         googleMapsEmbedUrl: null,
@@ -572,7 +572,7 @@ async function runParallelResearch(
             ...(isComposioDiscoveryTurn
               ? [
                   [
-                    "This is the Composio discovery pass. Use COMPOSIO_SEARCH_TOOLS to find exact actions requested by the user from all of their installed connected apps.",
+                    "This is the Composio discovery pass. Use COMPOSIO_SEARCH_TOOLS to find exact actions requested by the user from all of their installed connected apps. For Microsoft Word or DOCX document creation, also look for account-context and drive/folder-listing actions when needed to resolve storage IDs without asking the user.",
                     ...(!isSpecialtyAgent
                       ? ["For document and file requests, search the user's current Tools-page app catalog for matching actions."]
                       : []),
@@ -608,8 +608,8 @@ async function runParallelResearch(
                   : "Use COMPOSIO_SEARCH_TOOLS to find matching actions from all of the user's installed connected apps. Never claim an action is complete without successful results."
                 : [
                     discoveredComposioTools.size > 0
-                      ? "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Continue using the tools and schemas discovered in the Composio handoff. For each requested app action, call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments; do not stop after discovery or merely describe how the user could do it. For document and file tasks, use matching discovered actions from the user's Tools-page app catalog rather than assuming the chat model cannot produce them. Search again only if another requested app task is not covered. Reuse the returned session identifier."
-                      : "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Use Composio for them: call COMPOSIO_SEARCH_TOOLS first with atomic queries for every requested app task, including document or file creation, conversion, and export when relevant; then call COMPOSIO_MULTI_EXECUTE_TOOL with the exact returned tool_slug and arguments. Reuse its session identifier for schemas, connection management, and execution.",
+                      ? "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Continue using the tools and schemas discovered in the Composio handoff. For each requested app action, call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments; do not stop after discovery or merely describe how the user could do it. For document and file tasks, use matching discovered actions from the user's Tools-page app catalog rather than assuming the chat model cannot produce them. For Microsoft Word or DOCX creation, generate a descriptive, sanitized filename from the document purpose (including the .docx extension when required); never ask the user to name the file. If storage IDs are required, discover account context and available drives/folders and choose the default/root location when the user has not specified one; do not ask the user for internal drive or parent-folder IDs. Search again only if another requested app task is not covered. Reuse the returned session identifier."
+                      : "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Use Composio for them: call COMPOSIO_SEARCH_TOOLS first with atomic queries for every requested app task, including document or file creation, conversion, and export when relevant; then call COMPOSIO_MULTI_EXECUTE_TOOL with the exact returned tool_slug and arguments. For Microsoft Word or DOCX creation, generate a descriptive, sanitized filename from the document purpose (including the .docx extension when required); never ask the user to name the file. If storage IDs are required, discover account context and available drives/folders and choose the default/root location when the user has not specified one; do not ask the user for internal drive or parent-folder IDs. Reuse the returned session identifier.",
                     "Do not claim you cannot access or summarize private Gmail or other connected-app data merely because it is private. Use only data returned by this authorized Composio session. If the requested app is not connected, use COMPOSIO_MANAGE_CONNECTIONS and explain that authorization is required. Do not ask the user to paste private messages solely because they are private, and never claim an action or summary is complete without successful tool results.",
                   ].join(" ")
               : "Connected-app tools are unavailable until the user signs in and Composio is configured. Be transparent that the connector must be configured or authorized before you can access app data; do not claim to have completed app actions or ask the user to paste private messages solely because they are private.",
