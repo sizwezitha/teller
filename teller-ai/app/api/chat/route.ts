@@ -69,6 +69,15 @@ type ChatAgent = "teller" | "maps" | "monday";
 const SHORT_AFFIRMATIVE_REPLY =
   /^(?:(?:yes|yeah|yep|sure)(?:[, ]+please)?|please(?: do)?|go ahead|do (?:it|that)|that works|sounds good|approved|confirm(?:ed)?|proceed|continue|done|okay|ok|let['’]s do it)[.! ]*$/i;
 
+function isAppActionDetailsReply(reply: string, assistantMessage: string) {
+  const assistantRequestedDetails =
+    /\b(?:please provide|i need|need(?:s)?|require(?:s|d)?|once i have|target folder)\b/i.test(assistantMessage) &&
+    /\b(?:file\s*name|filename|folder(?:\s*id)?|drive(?:\s*id)?|docx|document)\b/i.test(assistantMessage);
+  const replyContainsDetails =
+    /\.(?:docx|pdf|xlsx|pptx)\b|\b(?:root|folder|drive|onedrive|sharepoint)\b|[0-9a-f]{8}-[0-9a-f-]{27,}/i.test(reply);
+  return assistantRequestedDetails && replyContainsDetails;
+}
+
 function getGoogleMapsApiKeyArgument(schema: unknown) {
   if (!isRecord(schema)) return null;
   const parameters = isRecord(schema.input_parameters)
@@ -415,9 +424,12 @@ async function runParallelResearch(
   const latestUserIndex = latestUserMessage ? messages.lastIndexOf(latestUserMessage) : -1;
   const precedingMessage = latestUserIndex > 0 ? messages[latestUserIndex - 1] : null;
   const previousAssistantContext =
-    SHORT_AFFIRMATIVE_REPLY.test(latestUserContent) &&
     precedingMessage?.role === "assistant" &&
-    typeof precedingMessage.content === "string"
+    typeof precedingMessage.content === "string" &&
+    (
+      SHORT_AFFIRMATIVE_REPLY.test(latestUserContent) ||
+      isAppActionDetailsReply(latestUserContent, precedingMessage.content)
+    )
       ? precedingMessage.content
       : undefined;
   const toolIntent = await classifyToolIntent(
