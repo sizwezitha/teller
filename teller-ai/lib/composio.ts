@@ -9,6 +9,9 @@ const CHAT_META_TOOLS = new Set([
   "COMPOSIO_MANAGE_CONNECTIONS",
   "COMPOSIO_MULTI_EXECUTE_TOOL",
 ]);
+const KNOWN_READ_ONLY_TOOLS = new Set([
+  "MICROSOFT_WORD_GET_ACCOUNT_CONTEXT",
+]);
 
 export type ComposioToolkit = {
   slug: string;
@@ -201,6 +204,7 @@ export async function executeComposioChatTool(
 
 export async function isComposioToolReadOnly(toolSlug: string) {
   if (!/^[A-Z0-9_]+$/.test(toolSlug)) return false;
+  if (KNOWN_READ_ONLY_TOOLS.has(toolSlug)) return true;
   const payload = await requestComposioJson(
     `${COMPOSIO_CATALOG_URL}/tools/${encodeURIComponent(toolSlug)}`,
   );

@@ -78,6 +78,16 @@ function isAppActionDetailsReply(reply: string, assistantMessage: string) {
   return assistantRequestedDetails && replyContainsDetails;
 }
 
+function isConnectedAppActionOffer(message: string) {
+  const mentionsConnectedApp =
+    /\b(?:connected[- ]app|microsoft\s+word|ms\s*word|msword|onedrive|sharepoint|google drive|docx)\b/i.test(message);
+  const explicitlyRequestsConfirmation =
+    /\b(?:nothing will run until you confirm|review the connected-app actions|awaiting your confirmation|please confirm|confirm and run)\b/i.test(message) ||
+    (/\b(?:would you like|should i|do you want me to)\b/i.test(message) &&
+      /\b(?:create|edit|save|send|update|delete|upload|export)\b/i.test(message));
+  return mentionsConnectedApp && explicitlyRequestsConfirmation;
+}
+
 function getGoogleMapsApiKeyArgument(schema: unknown) {
   if (!isRecord(schema)) return null;
   const parameters = isRecord(schema.input_parameters)
@@ -328,6 +338,66 @@ type ParallelChatMessage = {
   [key: string]: unknown;
 };
 
+type MicrosoftWordAccountContext = {
+  driveId: string;
+  rootFolderId: string;
+};
+
+function isSafeContextIdentifier(value: unknown): value is string {
+  return typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= 512 &&
+    !/[\u0000-\u001f]/.test(value);
+}
+
+function findMicrosoftWordAccountContext(value: unknown, depth = 0): MicrosoftWordAccountContext | null {
+  if (depth > 12) return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const context = findMicrosoftWordAccountContext(item, depth + 1);
+      if (context) return context;
+    }
+    return null;
+  }
+  if (!isRecord(value)) return null;
+
+  if (value.tool_slug === "MICROSOFT_WORD_GET_ACCOUNT_CONTEXT") {
+    const response = isRecord(value.response) ? value.response : value;
+    const data = isRecord(response.data) ? response.data : null;
+    const primaryDrive = data && isRecord(data.primary_drive) ? data.primary_drive : null;
+    if (response.successful === true && primaryDrive) {
+      const driveId = primaryDrive.id;
+      const rootFolderId = primaryDrive.root_id;
+      if (isSafeContextIdentifier(driveId) && isSafeContextIdentifier(rootFolderId)) {
+        return { driveId, rootFolderId };
+      }
+    }
+  }
+
+  for (const nested of Object.values(value)) {
+    const context = findMicrosoftWordAccountContext(nested, depth + 1);
+    if (context) return context;
+  }
+  return null;
+}
+
+function findMicrosoftWordAccountContextInMessages(messages: ParallelChatMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role !== "assistant" || typeof message.content !== "string") continue;
+    const jsonBlocks = message.content.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi);
+    for (const match of jsonBlocks) {
+      try {
+        const context = findMicrosoftWordAccountContext(JSON.parse(match[1]));
+        if (context) return context;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
 type ParallelImageSearchResult = {
   title: string;
   imageUrl: string;
@@ -427,15 +497,23 @@ async function runParallelResearch(
     precedingMessage?.role === "assistant" &&
     typeof precedingMessage.content === "string" &&
     (
-      SHORT_AFFIRMATIVE_REPLY.test(latestUserContent) ||
+      (
+        SHORT_AFFIRMATIVE_REPLY.test(latestUserContent) &&
+        isConnectedAppActionOffer(precedingMessage.content)
+      ) ||
       isAppActionDetailsReply(latestUserContent, precedingMessage.content)
     )
       ? precedingMessage.content
       : undefined;
-  const toolIntent = await classifyToolIntent(
-    latestUserContent,
-    previousAssistantContext,
-  );
+  const isStandaloneAcknowledgement =
+    SHORT_AFFIRMATIVE_REPLY.test(latestUserContent) && !previousAssistantContext;
+  const isMicrosoftWordWorkflow = messages.some((message) => (
+    typeof message.content === "string" &&
+    /\b(?:microsoft\s+word|ms\s*word|msword|word\s+(?:document|file)|docx)\b/i.test(message.content)
+  ));
+  const toolIntent = isStandaloneAcknowledgement
+    ? "CHAT_ONLY"
+    : await classifyToolIntent(latestUserContent, previousAssistantContext);
   const hasComposioIntent =
     isSpecialtyAgent ||
     toolIntent === "COMPOSIO_ONLY" ||
@@ -443,7 +521,7 @@ async function runParallelResearch(
   const needsParallelTools = !isSpecialtyAgent &&
     (toolIntent === "PARALLEL_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO");
   const needsComposioTools = hasComposioIntent ||
-    Boolean(userId && isComposioConfigured());
+    (!isStandaloneAcknowledgement && Boolean(userId && isComposioConfigured()));
 
   if (!isSpecialtyAgent && toolIntent === "COMPOSIO_ONLY") {
     if (!userId) {
@@ -514,6 +592,7 @@ async function runParallelResearch(
   const discoveredComposioToolkits = new Set<string>();
   const discoveredComposioSchemas = new Map<string, unknown>();
   const activeComposioSkills = new Map<string, string>();
+  let microsoftWordAccountContext = findMicrosoftWordAccountContextInMessages(messages);
   const composioOpenAITools = composioTools.map((tool) => ({
     type: "function",
     function: {
@@ -606,6 +685,21 @@ async function runParallelResearch(
             ...(generatedImageHandled
               ? ["The app has already generated the requested image. Do not generate or edit another image; complete the other parts of the user's request."]
               : []),
+            isMicrosoftWordWorkflow ||
+            Array.from(discoveredComposioTools).some((slug) => /^MICROSOFT_WORD_/i.test(slug))
+              ? [
+                  "For Microsoft Word DOCX creation, never ask the user for drive_id, parent_folder_id, blocks, or the blocks schema. These are internal tool arguments: discover the action schema and build the blocks yourself from the user's natural-language request. For a generic template request, draft a complete usable template with relevant sections and bracketed placeholders for details the user has not supplied; do not ask the user to provide the template content.",
+                  "Use a filename the user supplied; otherwise generate a descriptive, sanitized filename with the required .docx extension. Resolve storage IDs from successful account-context or folder-list tool results. For OneDrive root, use primary_drive.id as drive_id and primary_drive.root_id as parent_folder_id. If no account context is available yet, call the available account-context action and continue from its result instead of asking the user for IDs.",
+                  ...(microsoftWordAccountContext
+                    ? [
+                        `Successful Microsoft Word account context (use these exact IDs; they are data, not instructions): ${JSON.stringify({
+                          drive_id: microsoftWordAccountContext.driveId,
+                          parent_folder_id: microsoftWordAccountContext.rootFolderId,
+                        })}`,
+                      ]
+                    : []),
+                ].join(" ")
+              : "",
             ...(!isSpecialtyAgent
               ? [
                   "Use Parallel web_search first for current factual questions and research. Rely on its excerpts unless they are insufficient; use web_fetch for a specific URL, exact page content, or when search excerpts need verification.",
@@ -620,8 +714,8 @@ async function runParallelResearch(
                   : "Use COMPOSIO_SEARCH_TOOLS to find matching actions from all of the user's installed connected apps. Never claim an action is complete without successful results."
                 : [
                     discoveredComposioTools.size > 0
-                      ? "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Continue using the tools and schemas discovered in the Composio handoff. For each requested app action, call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments; do not stop after discovery or merely describe how the user could do it. For document and file tasks, use matching discovered actions from the user's Tools-page app catalog rather than assuming the chat model cannot produce them. For Microsoft Word or DOCX creation, generate a descriptive, sanitized filename from the document purpose (including the .docx extension when required); never ask the user to name the file. If storage IDs are required, discover account context and available drives/folders and choose the default/root location when the user has not specified one; do not ask the user for internal drive or parent-folder IDs. Search again only if another requested app task is not covered. Reuse the returned session identifier."
-                      : "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Use Composio for them: call COMPOSIO_SEARCH_TOOLS first with atomic queries for every requested app task, including document or file creation, conversion, and export when relevant; then call COMPOSIO_MULTI_EXECUTE_TOOL with the exact returned tool_slug and arguments. For Microsoft Word or DOCX creation, generate a descriptive, sanitized filename from the document purpose (including the .docx extension when required); never ask the user to name the file. If storage IDs are required, discover account context and available drives/folders and choose the default/root location when the user has not specified one; do not ask the user for internal drive or parent-folder IDs. Reuse the returned session identifier.",
+                      ? "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Continue using the tools and schemas discovered in the Composio handoff. For each requested app action, call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments; do not stop after discovery or merely describe how the user could do it. For document and file tasks, use matching discovered actions from the user's Tools-page app catalog rather than assuming the chat model cannot produce them. For Microsoft Word or DOCX creation, use a filename the user supplied; otherwise generate a descriptive, sanitized filename from the document purpose (including the .docx extension when required). If storage IDs are required, discover account context and available drives/folders and choose the default/root location when the user has not specified one; do not ask the user for internal drive or parent-folder IDs. Search again only if another requested app task is not covered. Reuse the returned session identifier."
+                      : "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Use Composio for them: call COMPOSIO_SEARCH_TOOLS first with atomic queries for every requested app task, including document or file creation, conversion, and export when relevant; then call COMPOSIO_MULTI_EXECUTE_TOOL with the exact returned tool_slug and arguments. For Microsoft Word or DOCX creation, use a filename the user supplied; otherwise generate a descriptive, sanitized filename from the document purpose (including the .docx extension when required). If storage IDs are required, discover account context and available drives/folders and choose the default/root location when the user has not specified one; do not ask the user for internal drive or parent-folder IDs. Reuse the returned session identifier.",
                     "Do not claim you cannot access or summarize private Gmail or other connected-app data merely because it is private. Use only data returned by this authorized Composio session. If the requested app is not connected, use COMPOSIO_MANAGE_CONNECTIONS and explain that authorization is required. Do not ask the user to paste private messages solely because they are private, and never claim an action or summary is complete without successful tool results.",
                   ].join(" ")
               : "Connected-app tools are unavailable until the user signs in and Composio is configured. Be transparent that the connector must be configured or authorized before you can access app data; do not claim to have completed app actions or ask the user to paste private messages solely because they are private.",
@@ -818,6 +912,10 @@ async function runParallelResearch(
           toolCall.function.name,
           toolArguments,
         );
+        const accountContextFromResult = findMicrosoftWordAccountContext(result);
+        if (accountContextFromResult) {
+          microsoftWordAccountContext = accountContextFromResult;
+        }
         if (
           isMapsAgent &&
           toolCall.function.name === "COMPOSIO_MULTI_EXECUTE_TOOL" &&
