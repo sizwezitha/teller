@@ -1,0 +1,9 @@
+const DOCUMENT_ACTION =
+  /\b(?:create|generate|make|build|prepare|draft|write|save|export|convert|download)\b/i;
+const DOCUMENT_ARTIFACT =
+  /\b(?:docx|pdf|xlsx|pptx|word\s+(?:document|file)|documents?|files?|reports?|resumes?|cv|business\s+plans?|proposals?|contracts?|invoices?|letters?|presentations?|spreadsheets?|templates?)\b/i;
+
+export function inferDocumentIntent(prompt: string) {
+  const text = prompt.trim();
+  return Boolean(text && DOCUMENT_ACTION.test(text) && DOCUMENT_ARTIFACT.test(text));
+}

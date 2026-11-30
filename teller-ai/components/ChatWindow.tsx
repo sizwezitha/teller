@@ -44,7 +44,7 @@ type Message = {
   content: string;
   createdAt?: number;
   choices?: string[];
-  pendingAction?: ComposioPendingAction;
+  pendingAction?: PendingAppAction;
   imageUrl?: string;
   imageStoragePath?: string;
   imageReferenceDataUrl?: string;
@@ -80,9 +80,9 @@ type SearchedImageResult = {
 
 type AgentMode = "teller" | "maps" | "monday";
 
-type ComposioPendingAction = {
+type PendingAppAction = {
   id: string;
-  type: "composio.multi_execute";
+  type: "composio.multi_execute" | "documentero.generate_document";
   actions: Array<{
     toolSlug: string;
     description: string;
@@ -609,12 +609,12 @@ function ResearchSiteIcon({ site }: { site: string }) {
   );
 }
 
-function isComposioPendingAction(value: unknown): value is ComposioPendingAction {
+function isPendingAppAction(value: unknown): value is PendingAppAction {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const action = value as Record<string, unknown>;
   return (
     typeof action.id === "string" &&
-    action.type === "composio.multi_execute" &&
+    (action.type === "composio.multi_execute" || action.type === "documentero.generate_document") &&
     Array.isArray(action.actions) &&
     action.actions.length > 0 &&
     action.actions.every((item) => {
@@ -1990,7 +1990,7 @@ export default function ChatWindow() {
                   .slice(0, 12),
               }
             : {}),
-          ...(isComposioPendingAction(data.pendingAction)
+          ...(isPendingAppAction(data.pendingAction)
             ? { pendingAction: data.pendingAction }
             : {}),
         };
@@ -2054,9 +2054,9 @@ export default function ChatWindow() {
     }
   }
 
-  async function confirmComposioAction(messageIndex: number) {
+  async function confirmPendingAppAction(messageIndex: number) {
     const action = messages[messageIndex]?.pendingAction;
-    if (!action || action.type !== "composio.multi_execute") return;
+    if (!action) return;
     setConfirmingActionId(action.id);
     try {
       const token = await getAccessTokenSilently();
@@ -2070,7 +2070,9 @@ export default function ChatWindow() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not complete the confirmed actions.");
-      const resultMessage = `${data.message || "Connected-app actions executed."}${typeof data.result === "string" ? `\n\n\`\`\`json\n${data.result}\n\`\`\`` : ""}`;
+      const resultMessage = action.type === "documentero.generate_document"
+        ? `${data.message || "Document generation completed."}${typeof data.downloadUrl === "string" ? `\n\n[Download document](${data.downloadUrl})` : ""}`
+        : `${data.message || "Connected-app actions executed."}${typeof data.result === "string" ? `\n\n\`\`\`json\n${data.result}\n\`\`\`` : ""}`;
       const resultAssistantMessage: Message = {
         role: "assistant",
         content: resultMessage,
@@ -2128,7 +2130,7 @@ export default function ChatWindow() {
   }
 
   function confirmPendingAction(messageIndex: number) {
-    void confirmComposioAction(messageIndex);
+    void confirmPendingAppAction(messageIndex);
   }
 
   async function startVoiceInput() {
@@ -3199,6 +3201,81 @@ export default function ChatWindow() {
                   }`
                   : "group ml-auto min-w-0 max-w-[85%] overflow-hidden rounded-[2rem] bg-blue-600 p-4 [overflow-wrap:anywhere] shadow-md shadow-blue-950/30 transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none"}
               >
+                {(message.imageUrl || message.imageSearchResults?.length) && (
+                  <div className="mb-3">
+                    {message.imageUrl && (
+                      <>
+                        <img
+                          src={message.imageUrl}
+                          alt={message.imageDescription || "Generated image"}
+                          className="max-h-[min(70vh,640px)] max-w-full rounded-md object-contain"
+                        />
+                        {message.role === "assistant" && (
+                          <div className="mt-3 flex items-center gap-2">
+                            <a
+                              href={message.imageUrl}
+                              download={getImageDownloadFilename(message.imageUrl, index)}
+                              className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-neutral-300 transition hover:bg-white/10 hover:text-white"
+                            >
+                              <Download size={17} aria-hidden="true" />
+                              Download
+                            </a>
+                            {message.imageStoragePath?.startsWith("postgres:") && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setImageEditTarget(message);
+                                  setImageEditPrompt("");
+                                }}
+                                className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-neutral-300 transition hover:bg-white/10 hover:text-white"
+                                aria-label="Edit image"
+                                title="Edit image"
+                              >
+                                <Pencil size={17} aria-hidden="true" />
+                                Edit
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {message.imageDescription && (
+                          <p className="mt-2 text-sm leading-6 text-neutral-300">
+                            {message.imageDescription}
+                          </p>
+                        )}
+                      </>
+                    )}
+                    {message.imageSearchResults?.length ? (
+                      <section className="mt-4" aria-label="Image search results">
+                        <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-400">
+                          Images from the web
+                        </h3>
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                          {message.imageSearchResults.map((image) => (
+                            <a
+                              key={image.imageUrl}
+                              href={image.sourcePageUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="group min-w-0 overflow-hidden rounded-xl bg-neutral-900/70 transition hover:bg-neutral-800"
+                              title={`View source: ${image.title}`}
+                            >
+                              <img
+                                src={image.imageUrl}
+                                alt={image.title}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="aspect-[4/3] w-full object-cover transition group-hover:scale-[1.02]"
+                              />
+                              <span className="block truncate px-2.5 py-2 text-xs text-neutral-300">
+                                {image.title}
+                              </span>
+                            </a>
+                          ))}
+                        </div>
+                      </section>
+                    ) : null}
+                  </div>
+                )}
                 <div className="min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere]">
                   {message.role === "assistant" &&
                   index === latestAssistantMessageIndex &&
@@ -3235,77 +3312,6 @@ export default function ChatWindow() {
                       </div>
                     </div>
                   ) : null}
-                {message.imageUrl && (
-                  <>
-                    <img
-                      src={message.imageUrl}
-                      alt={message.imageDescription || "Generated image"}
-                      className="mt-3 max-h-[min(70vh,640px)] max-w-full rounded-md object-contain"
-                    />
-                    {message.role === "assistant" && (
-                      <div className="mt-3 flex items-center gap-2">
-                        <a
-                          href={message.imageUrl}
-                          download={getImageDownloadFilename(message.imageUrl, index)}
-                          className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-neutral-300 transition hover:bg-white/10 hover:text-white"
-                        >
-                          <Download size={17} aria-hidden="true" />
-                          Download
-                        </a>
-                        {message.imageStoragePath?.startsWith("postgres:") && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setImageEditTarget(message);
-                              setImageEditPrompt("");
-                            }}
-                            className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-neutral-300 transition hover:bg-white/10 hover:text-white"
-                            aria-label="Edit image"
-                            title="Edit image"
-                          >
-                            <Pencil size={17} aria-hidden="true" />
-                            Edit
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    {message.imageDescription && (
-                      <p className="mt-2 text-sm leading-6 text-neutral-300">
-                        {message.imageDescription}
-                      </p>
-                    )}
-                  </>
-                )}
-                {message.imageSearchResults?.length ? (
-                  <section className="mt-4" aria-label="Image search results">
-                    <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-400">
-                      Images from the web
-                    </h3>
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                      {message.imageSearchResults.map((image) => (
-                        <a
-                          key={image.imageUrl}
-                          href={image.sourcePageUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="group min-w-0 overflow-hidden rounded-xl bg-neutral-900/70 transition hover:bg-neutral-800"
-                          title={`View source: ${image.title}`}
-                        >
-                          <img
-                            src={image.imageUrl}
-                            alt={image.title}
-                            loading="lazy"
-                            referrerPolicy="no-referrer"
-                            className="aspect-[4/3] w-full object-cover transition group-hover:scale-[1.02]"
-                          />
-                          <span className="block truncate px-2.5 py-2 text-xs text-neutral-300">
-                            {image.title}
-                          </span>
-                        </a>
-                      ))}
-                    </div>
-                  </section>
-                ) : null}
                 {voiceReplyPlayback?.index === index &&
                   voiceReplyPlayback.historyId === activeHistoryId &&
                   voiceReplyPlayback.content === getVoiceContent(message) && (
@@ -3343,7 +3349,9 @@ export default function ChatWindow() {
                   {message.pendingAction && (
                     <div className="mt-4 rounded-lg border border-amber-400/30 bg-amber-400/5 p-3 text-sm">
                       <p className="font-medium text-amber-100">
-                        Run these connected-app actions?
+                        {message.pendingAction.type === "documentero.generate_document"
+                          ? "Generate this document?"
+                          : "Run these connected-app actions?"}
                       </p>
                       <ul className="mt-2 space-y-3 text-neutral-300">
                         {message.pendingAction.actions.map((action, actionIndex) => (
@@ -3364,9 +3372,9 @@ export default function ChatWindow() {
                         >
                           {confirmingActionId === message.pendingAction.id
                             ? "Working..."
-                            : message.pendingAction.type === "composio.multi_execute"
-                              ? "Confirm and run"
-                              : "Confirm"}
+                            : message.pendingAction.type === "documentero.generate_document"
+                              ? "Generate document"
+                              : "Confirm and run"}
                         </button>
                         <button
                           type="button"

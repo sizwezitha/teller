@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUserId } from "@/lib/auth0-auth";
 import { executeComposioChatTool } from "@/lib/composio";
+import {
+  DocumenteroError,
+  executeDocumenteroTool,
+  extractDocumenteroDownloadUrl,
+} from "@/lib/documentero";
 import { consumeComposioPendingAction } from "@/lib/postgres";
 
 export const runtime = "nodejs";
@@ -24,6 +29,36 @@ export async function POST(req: Request) {
         { status: 404 },
       );
     }
+
+    if (pendingAction.provider === "documentero") {
+      if (
+        pendingAction.toolName !== "generate_document" ||
+        !pendingAction.arguments ||
+        typeof pendingAction.arguments !== "object" ||
+        Array.isArray(pendingAction.arguments)
+      ) {
+        return NextResponse.json({ error: "The pending document action is invalid." }, { status: 400 });
+      }
+
+      const result = await executeDocumenteroTool(
+        "DOCUMENTERO_GENERATE_DOCUMENT",
+        pendingAction.arguments,
+      );
+      const downloadUrl = extractDocumenteroDownloadUrl(result);
+      const serializedResult = JSON.stringify(result);
+      const resultText = serializedResult.length > 16_000
+        ? `${serializedResult.slice(0, 16_000)}\n[Result truncated]`
+        : serializedResult;
+
+      return NextResponse.json({
+        message: downloadUrl
+          ? "The document was generated."
+          : "Document generation completed, but no download link was returned.",
+        ...(downloadUrl ? { downloadUrl } : {}),
+        result: resultText,
+      });
+    }
+
     if (
       pendingAction.toolSlug !== "COMPOSIO_MULTI_EXECUTE_TOOL" ||
       typeof pendingAction.sessionId !== "string" ||
@@ -56,7 +91,11 @@ export async function POST(req: Request) {
   } catch (error) {
     console.error("Composio confirmation error:", error);
     return NextResponse.json(
-      { error: "The connected-app action could not be completed. Ask again to create a new confirmation." },
+      {
+        error: error instanceof DocumenteroError
+          ? "Documentero could not confirm document generation. Ask to retry or request the connected-app fallback."
+          : "The connected-app action could not be completed. Ask again to create a new confirmation.",
+      },
       { status: 502 },
     );
   }

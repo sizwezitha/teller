@@ -31,6 +31,7 @@ export type ComposioSessionTool = {
 };
 
 export type ComposioPendingAction = {
+  provider?: "composio";
   sessionId: string;
   toolSlug: string;
   arguments: JsonRecord;
@@ -40,6 +41,14 @@ export type ComposioPendingAction = {
     arguments: JsonRecord;
   }>;
 };
+
+export type DocumenteroPendingAction = {
+  provider: "documentero";
+  toolName: "generate_document";
+  arguments: JsonRecord;
+};
+
+export type PendingAppAction = ComposioPendingAction | DocumenteroPendingAction;
 
 export class ComposioError extends Error {
   status: number;

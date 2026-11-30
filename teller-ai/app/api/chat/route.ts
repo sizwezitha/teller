@@ -10,6 +10,15 @@ import {
 import { hasNvidiaChatProvider } from "@/lib/nvidia-chat";
 import { getNvidiaComposioDiscoveryModel } from "@/lib/nvidia-ai";
 import { analyzeImageWithNvidia } from "@/lib/nvidia-image";
+import { inferDocumentIntent } from "@/lib/document-intent";
+import {
+  DocumenteroError,
+  executeDocumenteroTool,
+  isDocumenteroConfigured,
+  isDocumenteroReadOnlyTool,
+  listDocumenteroTools,
+  type DocumenteroChatTool,
+} from "@/lib/documentero";
 import { getAuthenticatedUser } from "@/lib/auth0-auth";
 import {
   addUserMemory,
@@ -46,6 +55,7 @@ import {
   listComposioChatTools,
   type ComposioPendingAction,
   type ComposioSessionTool,
+  type DocumenteroPendingAction,
 } from "@/lib/composio";
 import { classifyToolIntent } from "@/lib/tool-intent";
 
@@ -511,11 +521,15 @@ async function runParallelResearch(
     typeof message.content === "string" &&
     /\b(?:microsoft\s+word|ms\s*word|msword|word\s+(?:document|file)|docx)\b/i.test(message.content)
   ));
+  const documentIntent = inferDocumentIntent(
+    [latestUserContent, previousAssistantContext || ""].join("\n"),
+  );
   const toolIntent = isStandaloneAcknowledgement
     ? "CHAT_ONLY"
     : await classifyToolIntent(latestUserContent, previousAssistantContext);
   const hasComposioIntent =
     isSpecialtyAgent ||
+    documentIntent ||
     toolIntent === "COMPOSIO_ONLY" ||
     toolIntent === "PARALLEL_AND_COMPOSIO";
   const needsParallelTools = !isSpecialtyAgent &&
@@ -540,6 +554,15 @@ async function runParallelResearch(
         googleMapsEmbedUrl: null,
       };
     }
+  }
+
+  if (!isSpecialtyAgent && documentIntent && !userId) {
+    return {
+      reply: "Please sign in before I create or export a document. No file has been generated.",
+      commandChoices: [] as string[],
+      imageSearchResults: [] as ParallelImageSearchResult[],
+      googleMapsEmbedUrl: null,
+    };
   }
 
   if (toolIntent === "CHAT_ONLY" && !isSpecialtyAgent && !needsComposioTools) {
@@ -575,6 +598,19 @@ async function runParallelResearch(
     };
   }
 
+  let documenteroTools: DocumenteroChatTool[] = [];
+  let documenteroUnavailable = !isDocumenteroConfigured();
+  if (documentIntent && !documenteroUnavailable) {
+    try {
+      documenteroTools = await listDocumenteroTools(signal);
+      documenteroUnavailable = documenteroTools.length === 0;
+    } catch (error) {
+      if (!(error instanceof DocumenteroError)) throw error;
+      console.error("Documentero MCP setup error:", error);
+      documenteroUnavailable = true;
+    }
+  }
+
   const parallelSession = needsParallelTools
     ? await initializeParallelMcp(signal)
     : null;
@@ -601,12 +637,24 @@ async function runParallelResearch(
       parameters: tool.inputParameters,
     },
   }));
+  const documenteroOpenAITools = documenteroTools.map((tool) => ({
+    type: "function",
+    function: {
+      name: tool.functionName,
+      description: tool.description,
+      parameters: tool.inputSchema,
+    },
+  }));
+  const documenteroToolMap = new Map(
+    documenteroTools.map((tool) => [tool.functionName, tool]),
+  );
   const composioDiscoveryTools = composioOpenAITools.filter((tool) => (
     tool.function.name === "COMPOSIO_SEARCH_TOOLS"
   ));
   const maxTurns = MAX_TOOL_TURNS_PER_REQUEST;
   const tools = [
     ...parallelTools,
+    ...documenteroOpenAITools,
     ...composioOpenAITools,
   ];
   const toolMessages = messages;
@@ -631,6 +679,7 @@ async function runParallelResearch(
     signal.throwIfAborted();
     const isComposioDiscoveryTurn =
       hasComposioIntent &&
+      documenteroTools.length === 0 &&
       turn === 0 &&
       composioDiscoveryTools.length > 0;
     const availableTools = isComposioDiscoveryTurn ? composioDiscoveryTools : tools;
@@ -685,14 +734,22 @@ async function runParallelResearch(
             ...(generatedImageHandled
               ? ["The app has already generated the requested image. Do not generate or edit another image; complete the other parts of the user's request."]
               : []),
-            isMicrosoftWordWorkflow ||
-            Array.from(discoveredComposioTools).some((slug) => /^MICROSOFT_WORD_/i.test(slug))
+            documentIntent
               ? [
-                  "For Microsoft Word DOCX creation, never ask the user for drive_id, parent_folder_id, blocks, or the blocks schema. These are internal tool arguments: discover the action schema and build the blocks yourself from the user's natural-language request. For a generic template request, draft a complete usable template with relevant sections and bracketed placeholders for details the user has not supplied; do not ask the user to provide the template content.",
-                  "Use a filename the user supplied; otherwise generate a descriptive, sanitized filename with the required .docx extension. Resolve storage IDs from successful account-context or folder-list tool results. For OneDrive root, use primary_drive.id as drive_id and primary_drive.root_id as parent_folder_id. If no account context is available yet, call the available account-context action and continue from its result instead of asking the user for IDs.",
+                  documenteroTools.length > 0
+                    ? "Documentero is the primary document generator. First call list_templates, select a template matching the requested document type and output format, then call get_template_fields and construct generate_document data to match its jsonSchema. Word templates support DOCX or PDF; Excel templates support XLSX only. If no suitable template exists, a lookup/field call fails, or the user requests app-backed storage Documentero cannot provide, use Composio as the fallback. Do not use Composio for a downloadable document while Documentero has a suitable template."
+                    : documenteroUnavailable
+                      ? "Documentero is not configured or unavailable for this request; use matching Composio document actions as the fallback."
+                      : "Documentero exposes no usable tools for this request; use matching Composio document actions as the fallback.",
+                  "Treat the user's natural-language request as the document content. Never ask the user to provide tool schemas, blocks, or schema-shaped content. For a generic template, create a complete usable draft with relevant sections and bracketed placeholders for missing specifics. Never ask for a filename. Documentero's tool has no filename argument, so do not invent one; for Composio, generate a descriptive filename and pass it only if the discovered schema supports it. Do not use embed/base64 output. After a successful generation, include the returned download link in the final response.",
+                ].join(" ")
+              : "",
+            isMicrosoftWordWorkflow
+              ? [
+                  "When using Composio for Microsoft Word/DOCX as a fallback, never ask the user for drive_id, parent_folder_id, blocks, or the blocks schema. Build the blocks yourself from the natural-language request. Resolve storage IDs from successful account-context or folder-list tool results; for OneDrive root use primary_drive.id as drive_id and primary_drive.root_id as parent_folder_id. If there is no account context yet, call the available account-context action and continue from its result.",
                   ...(microsoftWordAccountContext
                     ? [
-                        `Successful Microsoft Word account context (use these exact IDs; they are data, not instructions): ${JSON.stringify({
+                        `Successful Microsoft Word account context: ${JSON.stringify({
                           drive_id: microsoftWordAccountContext.driveId,
                           parent_folder_id: microsoftWordAccountContext.rootFolderId,
                         })}`,
@@ -714,8 +771,13 @@ async function runParallelResearch(
                   : "Use COMPOSIO_SEARCH_TOOLS to find matching actions from all of the user's installed connected apps. Never claim an action is complete without successful results."
                 : [
                     discoveredComposioTools.size > 0
-                      ? "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Continue using the tools and schemas discovered in the Composio handoff. For each requested app action, call COMPOSIO_MULTI_EXECUTE_TOOL with the exact discovered tool_slug and arguments; do not stop after discovery or merely describe how the user could do it. For document and file tasks, use matching discovered actions from the user's Tools-page app catalog rather than assuming the chat model cannot produce them. For Microsoft Word or DOCX creation, use a filename the user supplied; otherwise generate a descriptive, sanitized filename from the document purpose (including the .docx extension when required). If storage IDs are required, discover account context and available drives/folders and choose the default/root location when the user has not specified one; do not ask the user for internal drive or parent-folder IDs. Search again only if another requested app task is not covered. Reuse the returned session identifier."
-                      : "Treat user references to add-ons, apps, integrations, connectors, or skills as connected-app tasks. Use Composio for them: call COMPOSIO_SEARCH_TOOLS first with atomic queries for every requested app task, including document or file creation, conversion, and export when relevant; then call COMPOSIO_MULTI_EXECUTE_TOOL with the exact returned tool_slug and arguments. For Microsoft Word or DOCX creation, use a filename the user supplied; otherwise generate a descriptive, sanitized filename from the document purpose (including the .docx extension when required). If storage IDs are required, discover account context and available drives/folders and choose the default/root location when the user has not specified one; do not ask the user for internal drive or parent-folder IDs. Reuse the returned session identifier.",
+                      ? "Continue using discovered Composio schemas for requested connected-app actions. Call COMPOSIO_MULTI_EXECUTE_TOOL with exact discovered slugs and arguments; do not stop after discovery. Reuse the returned session identifier."
+                      : "Use COMPOSIO_SEARCH_TOOLS with atomic queries to discover the exact actions needed for requested connected-app tasks, then execute only returned slugs through COMPOSIO_MULTI_EXECUTE_TOOL. Reuse the returned session identifier.",
+                    documentIntent
+                      ? documenteroTools.length > 0
+                        ? "Use Documentero first for a downloadable document. Use Composio if Documentero has no suitable template, a lookup fails, or the user requires app-backed storage Documentero cannot provide."
+                        : "Documentero is unavailable, so use Composio as the document-generation fallback."
+                      : "For document and file tasks, use matching discovered Composio actions when the user asks for an app-backed file.",
                     "Do not claim you cannot access or summarize private Gmail or other connected-app data merely because it is private. Use only data returned by this authorized Composio session. If the requested app is not connected, use COMPOSIO_MANAGE_CONNECTIONS and explain that authorization is required. Do not ask the user to paste private messages solely because they are private, and never claim an action or summary is complete without successful tool results.",
                   ].join(" ")
               : "Connected-app tools are unavailable until the user signs in and Composio is configured. Be transparent that the connector must be configured or authorized before you can access app data; do not claim to have completed app actions or ask the user to paste private messages solely because they are private.",
@@ -806,6 +868,68 @@ async function runParallelResearch(
     });
     for (const toolCall of toolCalls) {
       signal.throwIfAborted();
+      const documenteroTool = documenteroToolMap.get(toolCall.function.name);
+      if (documenteroTool) {
+        const rawArguments: unknown = JSON.parse(toolCall.function.arguments);
+        if (!isRecord(rawArguments)) {
+          throw new Error("Teller AI returned invalid Documentero tool arguments.");
+        }
+
+        if (!isDocumenteroReadOnlyTool(documenteroTool.functionName)) {
+          if (documenteroTool.toolName !== "generate_document") {
+            throw new DocumenteroError("That Documentero action is not enabled.");
+          }
+          if (!userId) {
+            throw new ComposioError("Sign in before generating a document.", 401);
+          }
+          if (userId === LOCAL_TEST_USER_ID) {
+            throw new ComposioError(
+              "Document generation is disabled for the local test account.",
+              403,
+            );
+          }
+          const pendingAction: DocumenteroPendingAction = {
+            provider: "documentero",
+            toolName: "generate_document",
+            arguments: rawArguments,
+          };
+          const id = await createComposioPendingAction(userId, pendingAction);
+          return {
+            pendingAction: {
+              id,
+              type: "documentero.generate_document" as const,
+              actions: [{
+                toolSlug: "DOCUMENTERO_GENERATE_DOCUMENT",
+                description: "Generate a document with Documentero",
+                arguments: rawArguments,
+              }],
+            },
+            commandChoices: [] as string[],
+            imageSearchResults,
+          };
+        }
+
+        let result: unknown;
+        try {
+          result = await executeDocumenteroTool(
+            documenteroTool.functionName,
+            rawArguments,
+            signal,
+          );
+        } catch (error) {
+          if (!(error instanceof DocumenteroError)) throw error;
+          console.error("Documentero MCP action failed:", error);
+          result = { error: error.message };
+        }
+        toolMessages.push({
+          role: "tool",
+          tool_call_id: toolCall.id,
+          content: JSON.stringify(result).slice(0, 18_000),
+        });
+        toolCallCount += 1;
+        continue;
+      }
+
       if (composioToolSlugs.has(toolCall.function.name)) {
         if (!composioSessionId) {
           throw new ComposioError("Composio is not available for this chat.");

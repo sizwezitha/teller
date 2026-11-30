@@ -1,6 +1,6 @@
 import { Pool } from "pg";
 import { MAX_USER_MEMORIES, MAX_USER_MEMORY_CHARS } from "@/lib/user-memory";
-import type { ComposioPendingAction } from "@/lib/composio";
+import type { PendingAppAction } from "@/lib/composio";
 
 type UserChatData = {
   history: unknown[];
@@ -322,7 +322,7 @@ export async function consumeGooglePendingAction(userId: string, id: string) {
 
 export async function createComposioPendingAction(
   userId: string,
-  action: ComposioPendingAction,
+  action: PendingAppAction,
 ) {
   await ensureSchema();
   const id = crypto.randomUUID();
@@ -337,7 +337,7 @@ export async function createComposioPendingAction(
 export async function consumeComposioPendingAction(userId: string, id: string) {
   await ensureSchema();
   await getPool().query("DELETE FROM teller_composio_pending_actions WHERE expires_at <= NOW()");
-  const result = await getPool().query<{ action: ComposioPendingAction }>(
+  const result = await getPool().query<{ action: PendingAppAction }>(
     "DELETE FROM teller_composio_pending_actions WHERE id = $1 AND user_id = $2 AND expires_at > NOW() RETURNING action",
     [id, userId],
   );
