@@ -7,11 +7,11 @@ const capabilities = ["Research", "Writing", "Ideas", "Code"];
 
 export default function HomePage() {
   return (
-    <main className="relative isolate min-h-screen overflow-hidden bg-[#050914] text-white">
+    <main className="relative isolate min-h-screen overflow-hidden bg-black text-white">
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-        <div className="absolute left-1/2 top-[-25rem] h-[52rem] w-[52rem] -translate-x-1/2 rounded-full bg-blue-500/[0.18] blur-[140px]" />
-        <div className="absolute -left-48 top-[38rem] h-[32rem] w-[32rem] rounded-full bg-cyan-500/[0.08] blur-[140px]" />
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_12%,#050914_76%)]" />
+        <div className="absolute left-1/2 top-[-25rem] h-[52rem] w-[52rem] -translate-x-1/2 rounded-full bg-blue-500/[0.12] blur-[140px]" />
+        <div className="absolute -left-48 top-[38rem] h-[32rem] w-[32rem] rounded-full bg-cyan-500/[0.05] blur-[140px]" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_12%,#000_76%)]" />
       </div>
 
       <div className="mx-auto flex min-h-screen max-w-7xl flex-col px-5 sm:px-8">
@@ -75,8 +75,8 @@ export default function HomePage() {
               aria-hidden="true"
               className="absolute left-1/2 top-1/2 aspect-square w-[62%] -translate-x-1/2 -translate-y-1/2 rotate-[-24deg] rounded-full border border-dashed border-sky-200/15"
             />
-            <div className="relative overflow-hidden rounded-[1.75rem] border border-blue-100/15 bg-[#071225]/80 p-2 shadow-[0_32px_100px_rgba(0,0,0,0.55)] backdrop-blur-xl sm:rounded-[2rem] sm:p-3">
-              <div className="relative overflow-hidden rounded-[1.25rem] bg-[#050914] sm:rounded-[1.5rem]">
+            <div className="relative overflow-hidden rounded-[1.75rem] border border-blue-100/15 bg-[#080808]/90 p-2 shadow-[0_32px_100px_rgba(0,0,0,0.55)] backdrop-blur-xl sm:rounded-[2rem] sm:p-3">
+              <div className="relative overflow-hidden rounded-[1.25rem] bg-black sm:rounded-[1.5rem]">
                 <Image
                   src={metallicTEmblem}
                   alt="A futuristic metallic T emblem"
@@ -85,7 +85,7 @@ export default function HomePage() {
                   priority
                   className="aspect-[3/2] w-full object-contain"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#050914]/80 via-transparent to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
                 <div className="absolute bottom-5 left-5 right-5 flex items-end justify-between gap-4 text-left sm:bottom-7 sm:left-7 sm:right-7">
                   <div>
                     <p className="text-[10px] font-medium uppercase tracking-[0.22em] text-sky-200/85">
@@ -95,7 +95,7 @@ export default function HomePage() {
                       Find your next bright idea.
                     </p>
                   </div>
-                  <span className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-blue-100/20 bg-blue-950/70 text-sky-200 backdrop-blur">
+                  <span className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-blue-100/20 bg-black/70 text-sky-200 backdrop-blur">
                     <Sparkles aria-hidden="true" className="h-4 w-4" />
                   </span>
                 </div>

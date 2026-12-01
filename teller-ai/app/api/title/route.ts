@@ -56,15 +56,6 @@ export async function POST(req: Request) {
       .slice(0, 100)
       .trim();
 
-    const fallback = titleContext
-      .replace(/\s+/g, " ")
-      .split(" ")
-      .slice(0, 6)
-      .join(" ")
-      .replace(/[^\w\s-]/g, "")
-      .trim()
-      .slice(0, 60);
-
     const metaTitlePattern =
       /^(?:title(?:\s+generation)?|conversation(?:\s+title)?|chat(?:\s+title)?|here(?:['’]s|\s+is)\s+(?:a\s+)?(?:title|conversation)|i(?:['’]d)?\s+(?:title|suggest)|generated?\s+title)\b/i;
     const safeTitle = title &&
@@ -74,9 +65,14 @@ export async function POST(req: Request) {
         ? title
         : "";
 
-    return NextResponse.json({
-      title: safeTitle || fallback || "Conversation",
-    });
+    if (!safeTitle) {
+      return NextResponse.json(
+        { error: "The title model did not return a usable title." },
+        { status: 502 },
+      );
+    }
+
+    return NextResponse.json({ title: safeTitle });
   } catch (error) {
     console.error("Title API error:", error);
     return NextResponse.json({ error: "Something went wrong." }, { status: 500 });

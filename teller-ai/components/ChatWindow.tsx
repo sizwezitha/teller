@@ -1278,6 +1278,7 @@ export default function ChatWindow() {
     setActiveAgent(mode);
     setActiveMapQuery(typeof modeHistory.mapQuery === "string" ? modeHistory.mapQuery : "");
     setMessages(modeHistory.messages);
+    void generateConversationTitle(modeHistory.id, modeHistory.messages, modeHistory.title);
     setIsSidebarOpen(false);
     setIsImageHistoryOpen(false);
     setIsToolsOpen(false);
@@ -1360,6 +1361,7 @@ export default function ChatWindow() {
     setActiveAgent(getHistoryAgent(h.agent));
     setActiveMapQuery(typeof h.mapQuery === "string" ? h.mapQuery : "");
     setMessages(h.messages);
+    void generateConversationTitle(h.id, h.messages, h.title);
     setIsSidebarOpen(false);
     setIsImageHistoryOpen(false);
     setIsToolsOpen(false);
@@ -1570,17 +1572,30 @@ export default function ChatWindow() {
   async function generateConversationTitle(
     historyId: string,
     conversationMessages: Message[],
+    existingTitleOverride?: string,
   ) {
     const userMessages = conversationMessages
       .filter((message) => message.role === "user" && message.content.trim())
       .slice(0, 2);
     if (userMessages.length < 2) return;
     const firstPromptTitle = userMessages[0].content.slice(0, 60);
-    const existingHistory = histories.find((history) => history.id === historyId);
+    const legacyPromptTitle = userMessages
+      .map((message) => message.content)
+      .join("\n")
+      .replace(/\s+/g, " ")
+      .split(" ")
+      .slice(0, 6)
+      .join(" ")
+      .replace(/[^\w\s-]/g, "")
+      .trim()
+      .slice(0, 60);
+    const existingTitle = existingTitleOverride ??
+      histories.find((history) => history.id === historyId)?.title;
     if (
-      existingHistory?.title &&
-      existingHistory.title !== "New chat" &&
-      existingHistory.title !== firstPromptTitle
+      existingTitle &&
+      existingTitle !== "New chat" &&
+      existingTitle !== firstPromptTitle &&
+      existingTitle !== legacyPromptTitle
     ) return;
     if (titleGenerationStartedRef.current.has(historyId)) return;
     titleGenerationStartedRef.current.add(historyId);
@@ -1601,6 +1616,7 @@ export default function ChatWindow() {
         }),
       });
       if (!response.ok) {
+        console.error(`Could not generate conversation title (HTTP ${response.status}).`);
         titleGenerationStartedRef.current.delete(historyId);
         return;
       }
