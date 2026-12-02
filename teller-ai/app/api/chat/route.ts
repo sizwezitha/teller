@@ -542,7 +542,7 @@ async function runParallelResearch(
   const recoverErrorResponse = async (response: string) => {
     const errorIntent = classifyAssistantErrorIntent(response, Boolean(userId));
     if (errorIntent === "NONE") return { reply: response };
-    if (toolCallCount > 0 || toolIntent !== "CHAT_ONLY") return { reply: response };
+    if (toolCallCount > 0) return { reply: response };
 
     if (
       errorIntent === "AUTH_REQUIRED" &&
