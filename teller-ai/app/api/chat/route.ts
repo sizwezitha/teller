@@ -648,6 +648,14 @@ async function runParallelResearch(
         ].filter(Boolean).join(" "),
       },
     );
+    if (/<tool_code\b/i.test(response)) {
+      return {
+        reply: "I did not execute that tool snippet, so no connected-app data was accessed. Please try again after connecting the requested app.",
+        commandChoices: [] as string[],
+        imageSearchResults: [] as ParallelImageSearchResult[],
+        googleMapsEmbedUrl: null,
+      };
+    }
     const translatedReply = translateComposioToolCommands(
       response,
       new Set(COMPOSIO_META_TOOL_SLUGS),
@@ -759,7 +767,10 @@ async function runParallelResearch(
           userName,
           userMemory,
           ...(isComposioDiscoveryTurn
-            ? { model: getNvidiaComposioDiscoveryModel() }
+            ? {
+                model: getNvidiaComposioDiscoveryModel(),
+                toolChoice: "required" as const,
+              }
             : {}),
           maxTokens,
           compactPrompt,

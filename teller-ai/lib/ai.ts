@@ -140,6 +140,7 @@ async function callTellerAICompletion(
     systemPrompt?: string;
     userMemory?: string[];
     tools?: unknown[];
+    toolChoice?: "auto" | "required" | "none";
     model?: string;
     thinkMode?: boolean;
     signal?: AbortSignal;
@@ -171,7 +172,9 @@ async function callTellerAICompletion(
         },
         ...preparedMessages,
       ],
-      ...(options?.tools ? { tools: options.tools, tool_choice: "auto" } : {}),
+      ...(options?.tools
+        ? { tools: options.tools, tool_choice: options.toolChoice || "auto" }
+        : {}),
       temperature: 0.7,
   }, options?.model, options?.signal);
 
@@ -190,6 +193,7 @@ export async function callTellerAIWithTools(
     compactPrompt?: boolean;
     systemPrompt?: string;
     userMemory?: string[];
+    toolChoice?: "auto" | "required" | "none";
     model?: string;
     thinkMode?: boolean;
     signal?: AbortSignal;

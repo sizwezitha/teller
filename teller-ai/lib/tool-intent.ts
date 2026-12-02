@@ -36,8 +36,16 @@ export function inferToolIntentHeuristic(prompt: string): ToolIntent {
   const text = prompt.trim();
   if (!text) return "CHAT_ONLY";
 
+  const connectedAppMention =
+    /\b(?:microsoft\s+word|ms\s*word|msword|word\s+(?:document|file)|gmail|google mail|outlook|calendar|notion|slack|github|drive|docs?|sheets?|spreadsheets?|monday(?:\.com)?|asana|trello|clickup|airtable|dropbox|onedrive|connected app|integration|connector)\b/i.test(text);
+  const connectedAppAction =
+    /\b(?:check|read|search|find|fetch|retrieve|list|show|get|summarize|send|schedule|create|add|update|delete|post|upload|download|export|convert|draft|write|reply|forward|archive|mark|move|cancel)\b/i.test(text);
+  const mailboxRequest =
+    /\b(?:emails?|inboxes?|mailboxes?)\b/i.test(text) &&
+    (connectedAppAction || /\b(?:unread|new|latest|recent)\b/i.test(text));
   const composioIntent =
-    /\b(?:microsoft\s+word|ms\s*word|msword|word\s+(?:document|file)|gmail|google mail|outlook|calendar|notion|slack|github|drive|docs?|sheets?|spreadsheets?|monday(?:\.com)?|asana|trello|clickup|airtable|dropbox|onedrive|email|inbox|send|schedule|create|add|update|delete|post|upload|download|export|convert|draft|meeting|reminder|connected app|integration|connector)\b/i.test(text) ||
+    (connectedAppMention && connectedAppAction) ||
+    mailboxRequest ||
     /\b(?:generate|create|make|build|write|save|export|convert|upload|download|draft)\b[\s\S]{0,80}\b(?:documents?|files?|reports?|spreadsheets?|presentations?|pdf|docx|xlsx|pptx)\b/i.test(text);
   const parallelIntent =
     /\b(?:latest|today|current|recent|news|weather|price|prices|stock|search|research|look up|find|browse|compare|sources?|online|web|internet|image search|find (?:an?|the)? ?(?:image|photo|picture)|show me (?:an?|the)? ?(?:image|photo|picture))\b/i.test(text);

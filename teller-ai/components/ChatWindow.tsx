@@ -1601,6 +1601,11 @@ export default function ChatWindow() {
     ) return;
     if (titleGenerationStartedRef.current.has(historyId)) return;
     titleGenerationStartedRef.current.add(historyId);
+    setHistories((previous) => previous.map((history) => (
+      history.id === historyId && (!history.title || history.title === "New chat")
+        ? { ...history, title: firstPromptTitle, updatedAt: Date.now() }
+        : history
+    )));
 
     try {
       const token = isAuthenticated ? await getAccessTokenSilently() : null;
