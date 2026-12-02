@@ -553,7 +553,7 @@ function renderMathBlock(block: string, key: string): ReactNode {
 function getImageDownloadFilename(imageUrl: string, index: number) {
   const mediaType = imageUrl.match(/^data:(image\/[a-z0-9.+-]+)/i)?.[1]?.toLowerCase();
   const extension = mediaType?.slice("image/".length) || "png";
-  return `teller-generated-${index + 1}.${extension === "jpeg" ? "jpg" : extension}`;
+  return `grope-generated-${index + 1}.${extension === "jpeg" ? "jpg" : extension}`;
 }
 
 function isSearchedImageResult(value: unknown): value is SearchedImageResult {
@@ -3187,7 +3187,7 @@ export default function ChatWindow() {
               <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h1 id="generated-image-history-heading" className="text-2xl font-semibold text-white">File history</h1>
-                  <p className="mt-1 text-sm text-neutral-400">Images you have generated with Teller.</p>
+                  <p className="mt-1 text-sm text-neutral-400">Images you have generated with Grope.</p>
                 </div>
                 <button
                   type="button"
@@ -3250,7 +3250,7 @@ export default function ChatWindow() {
                           >
                             Edit
                           </button>
-                          <a href={image.imageUrl} download={`teller-generated-${image.id}.png`} className="rounded px-2 py-1 text-neutral-200 hover:bg-neutral-800">
+                          <a href={image.imageUrl} download={`grope-generated-${image.id}.png`} className="rounded px-2 py-1 text-neutral-200 hover:bg-neutral-800">
                             Download
                           </a>
                         </div>
