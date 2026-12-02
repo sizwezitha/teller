@@ -41,10 +41,19 @@ import { getExplicitMemoryRequest } from "@/lib/user-memory";
 import { THINK_MODE_USAGE_COST } from "@/lib/plans";
 import { formatTextForSpeech, splitTextForSpeech } from "@/lib/voice-format";
 
+type PromptAction = "image" | "write" | "search";
+
+const PROMPT_SUGGESTIONS = [
+  { action: "image", label: "Create an image or sticker", icon: ImagePlus },
+  { action: "write", label: "Write or edit", icon: PenLine },
+  { action: "search", label: "Search the web", icon: Search },
+] satisfies Array<{ action: PromptAction; label: string; icon: typeof ImagePlus }>;
+
 type Message = {
   role: "user" | "assistant";
   content: string;
   createdAt?: number;
+  promptAction?: PromptAction;
   choices?: string[];
   pendingAction?: PendingAppAction;
   imageUrl?: string;
@@ -836,6 +845,7 @@ export default function ChatWindow() {
   const agentQueryHandledRef = useRef(false);
 
   const [input, setInput] = useState("");
+  const [selectedPromptAction, setSelectedPromptAction] = useState<PromptAction | null>(null);
   const [thinkMode, setThinkMode] = useState(false);
   const [imageEditTarget, setImageEditTarget] = useState<Message | null>(null);
   const [imageEditPrompt, setImageEditPrompt] = useState("");
@@ -1773,6 +1783,7 @@ export default function ChatWindow() {
       role: "user",
       content: messageText.trim(),
       createdAt: Date.now(),
+      ...(selectedPromptAction ? { promptAction: selectedPromptAction } : {}),
       file: requestFile,
     };
 
@@ -1780,6 +1791,7 @@ export default function ChatWindow() {
 
     setMessages(updatedMessages);
     setInput("");
+    setSelectedPromptAction(null);
     if (requestHistoryId) {
       setHistoryLoading(requestHistoryId, true);
       updateHistoryMessages(
@@ -2489,6 +2501,7 @@ export default function ChatWindow() {
       )));
     }
     setInput(message.content);
+    setSelectedPromptAction(message.promptAction ?? null);
     setPendingFile(message.file || null);
     window.setTimeout(() => document.querySelector<HTMLInputElement>("input[placeholder='Ask Grope anything...']")?.focus(), 0);
   }
@@ -3374,7 +3387,21 @@ export default function ChatWindow() {
                     ) : null}
                   </div>
                 )}
-                <div className="min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere]">
+                <div className={`min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] ${
+                  message.role === "user" && message.promptAction ? "flex items-start gap-2" : ""
+                }`}>
+                  {message.role === "user" && message.promptAction && (
+                    <span className="mt-1 shrink-0 text-sky-200" aria-hidden="true">
+                      {message.promptAction === "image" ? (
+                        <ImagePlus size={16} />
+                      ) : message.promptAction === "write" ? (
+                        <PenLine size={16} />
+                      ) : (
+                        <Search size={16} />
+                      )}
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1">
                   {message.role === "assistant" &&
                   index === latestAssistantMessageIndex &&
                   index > 0 ? (
@@ -3388,6 +3415,7 @@ export default function ChatWindow() {
                       onCopyCode={(code) => void copyText(code, index)}
                     />
                   )}
+                  </span>
                 </div>
                 {message.role === "assistant" &&
                   activeAgent === "teller" &&
@@ -3508,34 +3536,36 @@ export default function ChatWindow() {
               </div>
             ))}
 
-            {isMainAgentWelcome && messages.length > 0 && (
+            {isMainAgentWelcome && messages.length > 0 && !selectedPromptAction && (
               <section aria-label="Suggested actions" className="px-1.5 py-4">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  {[
-                    {
-                      label: "Create an image or sticker",
-                      prompt: "Create an image or sticker",
-                      icon: ImagePlus,
-                    },
-                    {
-                      label: "Write or edit",
-                      prompt: "Help me write or edit something",
-                      icon: PenLine,
-                    },
-                    {
-                      label: "Search the web",
-                      prompt: "Search the web for current information",
-                      icon: Search,
-                    },
-                  ].map((prompt) => (
+                  {PROMPT_SUGGESTIONS.map((prompt) => (
                     <button
                       key={prompt.label}
                       type="button"
-                      onClick={() => void sendMessage(prompt.prompt)}
-                      disabled={loading || (thinkMode ? thinkWouldExceedChatLimit : monthlyChatCount >= usageLimit)}
+                      onClick={() => {
+                        const existingPrompt = input.trim();
+                        const selectedPrefix = PROMPT_SUGGESTIONS.find(
+                          (suggestion) => suggestion.action === selectedPromptAction,
+                        )?.label;
+                        const promptBody = selectedPrefix && existingPrompt.startsWith(selectedPrefix)
+                          ? existingPrompt.slice(selectedPrefix.length).trimStart()
+                          : existingPrompt.startsWith(prompt.label)
+                            ? existingPrompt.slice(prompt.label.length).trimStart()
+                            : existingPrompt;
+                        const nextPrompt = `${prompt.label}${promptBody ? ` ${promptBody}` : " "}`;
+                        setSelectedPromptAction(prompt.action);
+                        setInput(nextPrompt);
+                        requestAnimationFrame(() => {
+                          const textarea = promptInputRef.current;
+                          textarea?.focus();
+                          textarea?.setSelectionRange(nextPrompt.length, nextPrompt.length);
+                        });
+                      }}
+                      disabled={loading}
                       className="flex min-h-11 items-center gap-2 rounded-xl border border-neutral-700 bg-neutral-900/70 px-3 py-2 text-left text-sm leading-5 text-neutral-200 transition hover:border-sky-400/50 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <prompt.icon size={16} className="shrink-0 text-sky-300" aria-hidden="true" />
+                      <prompt.icon size={16} className="shrink-0 text-neutral-400" aria-hidden="true" />
                       <span>{prompt.label}</span>
                     </button>
                   ))}
@@ -3642,6 +3672,18 @@ export default function ChatWindow() {
                   )}
                 </div>
 
+                {selectedPromptAction && !isRecording && !isTranscribing && (
+                  <span className="order-2 flex h-10 w-6 shrink-0 items-center justify-center self-center text-sky-300 sm:h-11" aria-hidden="true">
+                    {selectedPromptAction === "image" ? (
+                      <ImagePlus size={16} />
+                    ) : selectedPromptAction === "write" ? (
+                      <PenLine size={16} />
+                    ) : (
+                      <Search size={16} />
+                    )}
+                  </span>
+                )}
+
                 {isRecording || isTranscribing ? (
                   <div
                     className="order-3 flex h-10 min-w-0 flex-1 items-center gap-2 px-1 text-sm text-neutral-300 sm:h-11 sm:gap-3 sm:px-2"
@@ -3674,7 +3716,16 @@ export default function ChatWindow() {
                     placeholder="Ask Grope anything..."
                     value={input}
                     disabled={loading}
-                    onChange={(e) => setInput(e.target.value)}
+                    onChange={(e) => {
+                      const nextPrompt = e.target.value;
+                      setInput(nextPrompt);
+                      const selectedLabel = PROMPT_SUGGESTIONS.find(
+                        (suggestion) => suggestion.action === selectedPromptAction,
+                      )?.label;
+                      if (selectedLabel && !nextPrompt.startsWith(selectedLabel)) {
+                        setSelectedPromptAction(null);
+                      }
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();

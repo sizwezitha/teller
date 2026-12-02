@@ -72,6 +72,11 @@ function sanitizeHistory(value: unknown[]) {
               return {
                 role: message.role === "user" ? "user" : "assistant",
                 content: typeof message.content === "string" ? message.content.slice(0, 4000) : "",
+                ...(message.promptAction === "image" ||
+                  message.promptAction === "write" ||
+                  message.promptAction === "search"
+                  ? { promptAction: message.promptAction }
+                  : {}),
                 ...(Array.isArray(message.choices)
                   ? {
                       choices: message.choices
