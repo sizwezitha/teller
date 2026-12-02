@@ -107,6 +107,25 @@ async function requestComposioJson(url: string, init: RequestInit = {}) {
     throw new ComposioError("Composio returned an invalid response.");
   }
   if (!response.ok) {
+    const responsePayload = isRecord(payload) ? payload : {};
+    const errorPayload = isRecord(responsePayload.error) ? responsePayload.error : responsePayload;
+    const upstreamMessage = typeof errorPayload.message === "string"
+      ? errorPayload.message.slice(0, 500)
+      : null;
+    const requestId = typeof errorPayload.request_id === "string"
+      ? errorPayload.request_id
+      : null;
+    const suggestedFix = typeof errorPayload.suggested_fix === "string"
+      ? errorPayload.suggested_fix.slice(0, 500)
+      : null;
+    if (upstreamMessage || requestId || suggestedFix) {
+      console.error("Composio API request failed:", {
+        status: response.status,
+        message: upstreamMessage,
+        requestId,
+        suggestedFix,
+      });
+    }
     throw new ComposioError(`Composio request failed (${response.status}).`);
   }
   if (!isRecord(payload)) {
@@ -196,9 +215,16 @@ export async function executeComposioChatTool(
   if (!CHAT_META_TOOLS.has(toolSlug)) {
     throw new ComposioError("That Composio tool is not enabled in chat.", 403);
   }
+  const toolArguments = { ...arguments_ };
+  if (
+    toolSlug === "COMPOSIO_MULTI_EXECUTE_TOOL" &&
+    typeof toolArguments.sync_response_to_workbench !== "boolean"
+  ) {
+    toolArguments.sync_response_to_workbench = false;
+  }
   const payload = await composioRequest(`/session/${encodeURIComponent(sessionId)}/execute`, {
     method: "POST",
-    body: JSON.stringify({ tool_slug: toolSlug, arguments: arguments_ }),
+    body: JSON.stringify({ tool_slug: toolSlug, arguments: toolArguments }),
   });
   if (payload.result_type === "failed" || payload.resultType === "failed") {
     throw new ComposioError(
