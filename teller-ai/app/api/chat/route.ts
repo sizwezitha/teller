@@ -536,8 +536,7 @@ async function runParallelResearch(
     toolIntent === "PARALLEL_AND_COMPOSIO";
   const needsParallelTools = !isSpecialtyAgent &&
     (toolIntent === "PARALLEL_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO");
-  const needsComposioTools = hasComposioIntent ||
-    (!isStandaloneAcknowledgement && Boolean(userId && isComposioConfigured()));
+  const needsComposioTools = hasComposioIntent;
   let toolCallCount = 0;
   const recoverErrorResponse = async (response: string) => {
     const errorIntent = classifyAssistantErrorIntent(response, Boolean(userId));

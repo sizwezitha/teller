@@ -11,12 +11,14 @@ import {
   ChevronRight,
   Download,
   Images,
+  ImagePlus,
   LayoutGrid,
   LoaderCircle,
   Mic,
   MapPin,
   Orbit,
   Pencil,
+  PenLine,
   Paperclip,
   PanelLeftClose,
   PanelLeftOpen,
@@ -2552,6 +2554,8 @@ export default function ChatWindow() {
     (latestIndex, message, index) => message.role === "assistant" ? index : latestIndex,
     -1,
   );
+  const isMainAgentWelcome = activeAgent === "teller" &&
+    messages.every((message) => message.role !== "user");
 
   return (
     <div data-theme={theme} className="flex h-screen bg-neutral-900 text-white">
@@ -3289,9 +3293,11 @@ export default function ChatWindow() {
                 key={index}
                 className={message.role === "assistant"
                   ? `chat-assistant-message group min-w-0 w-full [overflow-wrap:anywhere] ${
+                    isMainAgentWelcome ? "text-center" : ""
+                  } ${
                     index === latestAssistantMessageIndex ? "chat-assistant-enter" : ""
                   }`
-                  : "group ml-auto min-w-0 max-w-[85%] overflow-hidden rounded-[2rem] bg-blue-600 p-4 [overflow-wrap:anywhere] shadow-md shadow-blue-950/30 transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none"}
+                  : "group mx-auto min-w-0 max-w-[85%] overflow-hidden rounded-[2rem] bg-blue-600 p-4 text-center [overflow-wrap:anywhere] shadow-md shadow-blue-950/30 transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none"}
               >
                 {(message.imageUrl || message.imageSearchResults?.length) && (
                   <div className="mb-3">
@@ -3389,14 +3395,14 @@ export default function ChatWindow() {
                   message.choices?.length ? (
                     <div className="mt-4" aria-label="Suggested answers">
                       <p className="mb-2 text-xs font-medium text-neutral-400">Choose a response</p>
-                      <div className="flex flex-wrap gap-2">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                         {message.choices.map((choice) => (
                           <button
                             key={choice}
                             type="button"
                             onClick={() => void sendMessage(choice)}
                             disabled={loading || (thinkMode ? thinkWouldExceedChatLimit : monthlyChatCount >= usageLimit)}
-                            className="rounded-full border border-neutral-600 bg-neutral-900/70 px-3 py-2 text-left text-xs leading-5 text-neutral-200 transition hover:border-neutral-400 hover:bg-neutral-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            className="rounded-full border border-neutral-600 bg-neutral-900/70 px-3 py-2 text-center text-xs leading-5 text-neutral-200 transition hover:border-neutral-400 hover:bg-neutral-700 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {choice}
                           </button>
@@ -3502,30 +3508,40 @@ export default function ChatWindow() {
               </div>
             ))}
 
-            {activeAgent === "teller" &&
-              messages.every((message) => message.role !== "user") &&
-              messages.length > 0 && (
-                <section aria-label="Example prompts" className="rounded-2xl border border-sky-400/15 bg-sky-400/[0.03] p-4">
-                  <p className="mb-3 text-xs font-medium text-neutral-400">Try asking Grope</p>
-                  <div className="flex flex-wrap gap-2">
-                    {[
-                      "Explain how black holes form in simple terms",
-                      "Help me plan a relaxing weekend in Cape Town",
-                      "Show me a picture of the Orion Nebula",
-                    ].map((prompt) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        onClick={() => void sendMessage(prompt)}
-                        disabled={loading || (thinkMode ? thinkWouldExceedChatLimit : monthlyChatCount >= usageLimit)}
-                        className="rounded-full border border-neutral-600 bg-neutral-900/70 px-3 py-2 text-left text-xs leading-5 text-neutral-200 transition hover:border-sky-400/50 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {prompt}
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
+            {isMainAgentWelcome && messages.length > 0 && (
+              <section aria-label="Suggested actions" className="px-1.5 py-4">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {[
+                    {
+                      label: "Create an image or sticker",
+                      prompt: "Create an image or sticker",
+                      icon: ImagePlus,
+                    },
+                    {
+                      label: "Write or edit",
+                      prompt: "Help me write or edit something",
+                      icon: PenLine,
+                    },
+                    {
+                      label: "Search the web",
+                      prompt: "Search the web for current information",
+                      icon: Search,
+                    },
+                  ].map((prompt) => (
+                    <button
+                      key={prompt.label}
+                      type="button"
+                      onClick={() => void sendMessage(prompt.prompt)}
+                      disabled={loading || (thinkMode ? thinkWouldExceedChatLimit : monthlyChatCount >= usageLimit)}
+                      className="flex min-h-11 items-center gap-2 rounded-xl border border-neutral-700 bg-neutral-900/70 px-3 py-2 text-left text-sm leading-5 text-neutral-200 transition hover:border-sky-400/50 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <prompt.icon size={16} className="shrink-0 text-sky-300" aria-hidden="true" />
+                      <span>{prompt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {loading && (
               <div
