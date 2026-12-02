@@ -1,0 +1,30 @@
+export type AssistantErrorIntent = "NO_RESPONSE" | "AUTH_REQUIRED" | "NONE";
+
+export function classifyAssistantErrorIntent(
+  response: string,
+  isAuthenticated: boolean,
+): AssistantErrorIntent {
+  const normalizedResponse = response.replace(/\s+/g, " ").trim();
+  if (
+    /\b(?:could not|couldn't|was unable to|wasn't able to|failed to)\s+(?:generate|provide|produce)\s+(?:(?:a|any|the)\s+)?(?:response|reply)\b/i
+      .test(normalizedResponse)
+  ) {
+    return "NO_RESPONSE";
+  }
+
+  if (
+    isAuthenticated &&
+    /\b(?:log\s*in|login|sign\s*in|sign-in|authenticate)\b/i.test(normalizedResponse) &&
+    (
+      (
+        /\b(?:generate|create|make|save|store)\b[\s\S]{0,80}\b(?:images?|pictures?|photos?)\b/i.test(normalizedResponse) ||
+        /\b(?:images?|pictures?|photos?)\b[\s\S]{0,80}\b(?:generate|create|make|save|store)\b/i.test(normalizedResponse)
+      ) ||
+      /\b(?:save|store)\b[\s\S]{0,60}\b(?:chat|conversation|history)\b/i.test(normalizedResponse)
+    )
+  ) {
+    return "AUTH_REQUIRED";
+  }
+
+  return "NONE";
+}

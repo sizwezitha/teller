@@ -58,6 +58,8 @@ import {
   type DocumenteroPendingAction,
 } from "@/lib/composio";
 import { classifyToolIntent } from "@/lib/tool-intent";
+import { classifyAssistantErrorIntent } from "@/lib/error-intent";
+import { classifyImageGenerationIntent } from "@/lib/image-intent";
 
 export const runtime = "nodejs";
 
@@ -536,6 +538,63 @@ async function runParallelResearch(
     (toolIntent === "PARALLEL_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO");
   const needsComposioTools = hasComposioIntent ||
     (!isStandaloneAcknowledgement && Boolean(userId && isComposioConfigured()));
+  let toolCallCount = 0;
+  const recoverErrorResponse = async (response: string) => {
+    const errorIntent = classifyAssistantErrorIntent(response, Boolean(userId));
+    if (errorIntent === "NONE") return { reply: response };
+    if (toolCallCount > 0 || toolIntent !== "CHAT_ONLY") return { reply: response };
+
+    if (
+      errorIntent === "AUTH_REQUIRED" &&
+      userId &&
+      latestUserContent.length <= 4000
+    ) {
+      try {
+        const imageIntent = await classifyImageGenerationIntent(
+          latestUserContent,
+          Boolean(latestUserMessage?.imageUrl || latestUserMessage?.imageStoragePath),
+        );
+        if (imageIntent.isImageGenerationIntent) {
+          return {
+            reply: response,
+            errorIntent: "GENERATE_IMAGE" as const,
+            imageIntentHasOther: imageIntent.hasOtherIntent,
+          };
+        }
+      } catch (error) {
+        console.error("Could not classify image intent during error recovery:", error);
+      }
+    }
+
+    try {
+      const recoveredReply = await callTellerAI(
+        messages.map((message) => ({
+          role: message.role,
+          content: typeof message.content === "string" ? message.content : "",
+        })),
+        {
+          country,
+          userName,
+          userMemory,
+          thinkMode,
+          maxTokens: thinkMode ? thinkOutputTokenLimit : undefined,
+          signal,
+          systemPrompt: [
+            userId
+              ? "The user is signed in to this chat. Do not ask them to sign in to save chat history or generate images; this does not authorize connected apps."
+              : "",
+            errorIntent === "AUTH_REQUIRED"
+              ? "The previous reply incorrectly asked this signed-in user to log in. Answer the original request directly without repeating that claim."
+              : "The previous attempt returned no usable response. Answer the original request directly instead of repeating an error message.",
+          ].filter(Boolean).join(" "),
+        },
+      );
+      return { reply: recoveredReply };
+    } catch (error) {
+      console.error("Could not recover from an AI error response:", error);
+      return { reply: response };
+    }
+  };
 
   if (!isSpecialtyAgent && toolIntent === "COMPOSIO_ONLY") {
     if (!userId) {
@@ -579,6 +638,9 @@ async function runParallelResearch(
         maxTokens: thinkMode ? thinkOutputTokenLimit : undefined,
         signal,
         systemPrompt: [
+          userId
+            ? "The user is signed in to this chat. Do not ask them to sign in to save chat history or generate images; this does not authorize connected apps."
+            : "",
           generatedImageHandled
             ? "The app has already generated the requested image. Do not generate or edit another image."
             : "",
@@ -590,11 +652,16 @@ async function runParallelResearch(
       response,
       new Set(COMPOSIO_META_TOOL_SLUGS),
     );
+    const recovered = await recoverErrorResponse(translatedReply.reply);
     return {
-      reply: translatedReply.reply,
+      reply: recovered.reply,
       commandChoices: translatedReply.choices,
       imageSearchResults: [] as ParallelImageSearchResult[],
       googleMapsEmbedUrl: null,
+      ...(recovered.errorIntent ? { errorIntent: recovered.errorIntent } : {}),
+      ...(recovered.imageIntentHasOther !== undefined
+        ? { imageIntentHasOther: recovered.imageIntentHasOther }
+        : {}),
     };
   }
 
@@ -662,7 +729,6 @@ async function runParallelResearch(
   const imageSearchResults: ParallelImageSearchResult[] = [];
   const seenImageUrls = new Set<string>();
   let completed = false;
-  let toolCallCount = 0;
   let pseudoToolCodeRetries = 0;
   let composioWorkflowId: string | null = null;
   let googleMapsEmbedUrl: string | null = null;
@@ -731,6 +797,9 @@ async function runParallelResearch(
                   "For tasks mixing research and connected-app changes, finish useful read-only research before requesting confirmation for write actions. Keep batches that need confirmation separate from unrelated tool calls so no independent work is skipped when the confirmation gate pauses execution.",
                 ]
               : []),
+            userId
+              ? "The user is signed in to this chat. Do not ask them to sign in to save chat history or generate images; this does not authorize connected apps."
+              : "",
             ...(generatedImageHandled
               ? ["The app has already generated the requested image. Do not generate or edit another image; complete the other parts of the user's request."]
               : []),
@@ -1131,11 +1200,16 @@ async function runParallelResearch(
     ...composioToolSlugs,
     ...discoveredComposioTools,
   ]));
+  const recovered = await recoverErrorResponse(translatedReply.reply);
   return {
-    reply: translatedReply.reply,
+    reply: recovered.reply,
     commandChoices: translatedReply.choices,
     imageSearchResults,
     googleMapsEmbedUrl,
+    ...(recovered.errorIntent ? { errorIntent: recovered.errorIntent } : {}),
+    ...(recovered.imageIntentHasOther !== undefined
+      ? { imageIntentHasOther: recovered.imageIntentHasOther }
+      : {}),
   };
 }
 
@@ -1190,10 +1264,10 @@ function createResearchResponse(
           },
           abortController.signal,
         );
-        const usageCount = userId && userId !== LOCAL_TEST_USER_ID
-          ? await incrementUserUsage(userId, thinkMode ? THINK_MODE_USAGE_COST : 1)
-          : null;
         if (result.pendingAction) {
+          const usageCount = userId && userId !== LOCAL_TEST_USER_ID
+            ? await incrementUserUsage(userId, thinkMode ? THINK_MODE_USAGE_COST : 1)
+            : null;
           send({
             type: "complete",
             payload: {
@@ -1204,6 +1278,20 @@ function createResearchResponse(
           });
           return;
         }
+        if (result.errorIntent === "GENERATE_IMAGE") {
+          send({
+            type: "complete",
+            payload: {
+              reply: result.reply,
+              errorIntent: result.errorIntent,
+              imageIntentHasOther: result.imageIntentHasOther,
+            },
+          });
+          return;
+        }
+        const usageCount = userId && userId !== LOCAL_TEST_USER_ID
+          ? await incrementUserUsage(userId, thinkMode ? THINK_MODE_USAGE_COST : 1)
+          : null;
         const { reply: answer, choices } = extractAnswerChoices(result.reply);
         const allChoices = [...new Set([...result.commandChoices, ...choices])].slice(0, 3);
         send({

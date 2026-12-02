@@ -62,6 +62,8 @@ type Message = {
 type ChatResponsePayload = {
   reply?: string;
   usageCount?: number | null;
+  errorIntent?: "GENERATE_IMAGE";
+  imageIntentHasOther?: boolean;
   choices?: unknown;
   imageSearchResults?: unknown;
   mapEmbedUrl?: unknown;
@@ -1577,7 +1579,7 @@ export default function ChatWindow() {
     const userMessages = conversationMessages
       .filter((message) => message.role === "user" && message.content.trim())
       .slice(0, 2);
-    if (userMessages.length < 2) return;
+    if (userMessages.length === 0) return;
     const firstPromptTitle = userMessages[0].content.slice(0, 60);
     const legacyPromptTitle = userMessages
       .map((message) => message.content)
@@ -1673,6 +1675,78 @@ export default function ChatWindow() {
     void generateConversationTitle(historyId, nextMessages);
   }
 
+  async function generateImageForChat(
+    historyId: string,
+    prompt: string,
+    signal: AbortSignal,
+    reference: { referenceImage?: string; referenceImageStoragePath?: string } = {},
+  ): Promise<Message> {
+    setHistoryGeneratingImage(historyId, true);
+    const token = isAuthenticated ? await getAccessTokenSilently() : null;
+    const response = await fetch("/api/images/generate", {
+      method: "POST",
+      signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        prompt,
+        historyId,
+        ...reference,
+      }),
+    });
+    const imageData = await response.json() as {
+      code?: unknown;
+      error?: unknown;
+      imageUrl?: unknown;
+      imageStoragePath?: unknown;
+      imageDescription?: unknown;
+      imageGenerationCount?: unknown;
+    };
+    if (!response.ok) {
+      if (imageData.code === "DAILY_IMAGE_LIMIT_REACHED" &&
+        typeof imageData.imageGenerationCount === "number" &&
+        Number.isInteger(imageData.imageGenerationCount)) {
+        setDailyImageCount(imageData.imageGenerationCount);
+      }
+      throw new Error(
+        typeof imageData.error === "string" ? imageData.error : "Image generation failed.",
+      );
+    }
+    if (
+      typeof imageData.imageUrl !== "string" ||
+      !/^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/.test(imageData.imageUrl) ||
+      (imageData.imageStoragePath !== undefined &&
+        (typeof imageData.imageStoragePath !== "string" ||
+          !/^postgres:[0-9a-f-]{36}$/i.test(imageData.imageStoragePath))) ||
+      typeof imageData.imageDescription !== "string" ||
+      !imageData.imageDescription.trim()
+    ) {
+      throw new Error("The generated image could not be verified. Please try again.");
+    }
+    if (
+      typeof imageData.imageGenerationCount === "number" &&
+      Number.isInteger(imageData.imageGenerationCount)
+    ) {
+      setDailyImageCount(imageData.imageGenerationCount);
+    } else {
+      setDailyImageCount((count) => count + 1);
+    }
+
+    const generatedImage: Message = {
+      role: "assistant",
+      content: "Here’s the image you asked for.",
+      imageUrl: imageData.imageUrl,
+      ...(typeof imageData.imageStoragePath === "string"
+        ? { imageStoragePath: imageData.imageStoragePath }
+        : {}),
+      imageDescription: imageData.imageDescription,
+    };
+    void loadGeneratedImages(true);
+    return generatedImage;
+  }
+
   async function sendMessage(messageText = input, imageEditReference?: Message) {
     if (!messageText.trim()) return;
     if (monthlyChatCount >= usageLimit && !getExplicitMemoryRequest(messageText)) return;
@@ -1712,6 +1786,59 @@ export default function ChatWindow() {
     const isMemoryRequest = Boolean(getExplicitMemoryRequest(userMessage.content));
 
     let generatedImageAssistantMessage: Message | null = null;
+    const requestChatResponse = async (
+      chatMessages: Message[],
+      generatedImageHandled: boolean,
+      askAboutGeneratedImage: boolean,
+      generatedImageStoragePath?: string,
+      clarifyImageIntent = false,
+    ) => {
+      const token = isAuthenticated ? await getAccessTokenSilently() : null;
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        signal: requestController.signal,
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          agent: requestAgent,
+          thinkMode: requestThinkMode,
+          generatedImageHandled,
+          clarifyImageIntent,
+          messages: chatMessages.map((msg, index) => {
+            const isCurrentImage = msg === userMessage && msg.file?.type.startsWith("image/");
+            if (msg.file) {
+              return {
+                role: msg.role,
+                content: `${msg.content || ""}\n[Attachment: ${msg.file.name} (${msg.file.type}; ${msg.file.size} bytes)]`,
+                ...(isCurrentImage ? { imageUrl: msg.file.dataUrl } : {}),
+              };
+            }
+            return {
+              role: msg.role,
+              content: msg.imageDescription
+                ? `${msg.content}\nVisual details of the image: ${msg.imageDescription}`
+                : msg.content,
+              ...(askAboutGeneratedImage && index === chatMessages.length - 1
+                  ? { imageStoragePath: generatedImageStoragePath }
+                : {}),
+            };
+          }),
+        }),
+      });
+
+      const data = response.headers.get("content-type")?.includes("text/event-stream")
+        ? await readResearchResponse(response, (sites) => {
+            setResearchSitesByHistory((previous) => ({
+              ...previous,
+              [requestHistoryId]: sites,
+            }));
+          })
+        : await response.json() as ChatResponsePayload;
+      if (!response.ok) throw new Error(data.error || "Teller could not complete that request.");
+      return data;
+    };
     try {
       const hasImageUpload = Boolean(requestFile?.type.startsWith("image/"));
       const currentVisualDirection = extractVisualDetails(userMessage.content);
@@ -1833,7 +1960,6 @@ export default function ChatWindow() {
       }
 
       if (shouldGenerateImage) {
-        setHistoryGeneratingImage(requestHistoryId, true);
         const imagePrompt = currentVisualDirection ||
           (shouldCreateImageVariation
             ? [
@@ -1846,64 +1972,23 @@ export default function ChatWindow() {
             : previousVisualDirection && isImageGenerationPrompt(userMessage.content)
               ? `Create an image using this visual direction: ${previousVisualDirection}`
               : userMessage.content);
-        const token = isAuthenticated ? await getAccessTokenSilently() : null;
-        const imageResponse = await fetch("/api/images/generate", {
-          method: "POST",
-          signal: requestController.signal,
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            prompt: imagePrompt,
-            historyId: requestHistoryId,
-            ...(hasImageUpload ? { referenceImage: requestFile?.dataUrl } : {}),
-            ...((shouldEditGeneratedImage || shouldCreateImageVariation) && previousGeneratedImage
-              ? previousGeneratedImage.imageReferenceDataUrl
-                ? { referenceImage: previousGeneratedImage.imageReferenceDataUrl }
-                : previousGeneratedImage.imageStoragePath?.startsWith("postgres:")
-                  ? { referenceImageStoragePath: previousGeneratedImage.imageStoragePath }
-                  : previousGeneratedImage.imageUrl
-                    ? { referenceImage: previousGeneratedImage.imageUrl }
-                    : {}
-              : {}),
-          }),
-        });
-        const imageData = await imageResponse.json();
-        if (!imageResponse.ok) {
-          if (imageData.code === "DAILY_IMAGE_LIMIT_REACHED") {
-            setDailyImageCount(imageData.imageGenerationCount);
-          }
-          throw new Error(imageData.error || "Image generation failed.");
-        }
-        if (
-          typeof imageData.imageUrl !== "string" ||
-          !/^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/.test(imageData.imageUrl) ||
-          (imageData.imageStoragePath !== undefined &&
-            (typeof imageData.imageStoragePath !== "string" ||
-              !/^postgres:[0-9a-f-]{36}$/i.test(imageData.imageStoragePath))) ||
-          typeof imageData.imageDescription !== "string" ||
-          !imageData.imageDescription.trim()
-        ) {
-          throw new Error("The generated image could not be verified. Please try again.");
-        }
-        if (Number.isInteger(imageData.imageGenerationCount)) {
-          setDailyImageCount(imageData.imageGenerationCount);
-        } else {
-          setDailyImageCount((count) => count + 1);
-        }
-
-        generatedImageAssistantMessage = {
-          role: "assistant",
-          content: "Here’s the image you asked for.",
-          createdAt: Date.now(),
-          imageUrl: imageData.imageUrl,
-          ...(typeof imageData.imageStoragePath === "string"
-            ? { imageStoragePath: imageData.imageStoragePath }
-            : {}),
-          imageDescription: imageData.imageDescription,
-        };
-        void loadGeneratedImages(true);
+        const reference = hasImageUpload
+          ? { referenceImage: requestFile?.dataUrl }
+          : (shouldEditGeneratedImage || shouldCreateImageVariation) && previousGeneratedImage
+            ? previousGeneratedImage.imageReferenceDataUrl
+              ? { referenceImage: previousGeneratedImage.imageReferenceDataUrl }
+              : previousGeneratedImage.imageStoragePath?.startsWith("postgres:")
+                ? { referenceImageStoragePath: previousGeneratedImage.imageStoragePath }
+                : previousGeneratedImage.imageUrl
+                  ? { referenceImage: previousGeneratedImage.imageUrl }
+                  : {}
+            : {};
+        generatedImageAssistantMessage = await generateImageForChat(
+          requestHistoryId,
+          imagePrompt,
+          requestController.signal,
+          reference,
+        );
         if (!shouldHandleOtherIntent) {
           const nextMessages = [...updatedMessages, generatedImageAssistantMessage];
           if (activeHistoryIdRef.current === requestHistoryId) setMessages(nextMessages);
@@ -1912,62 +1997,48 @@ export default function ChatWindow() {
         }
       }
 
-      const token = isAuthenticated ? await getAccessTokenSilently() : null;
       const shouldAskAboutGeneratedImage = Boolean(
         previousGeneratedImage &&
         !shouldGenerateImage &&
         isImageReferencePrompt(userMessage.content),
       );
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        signal: requestController.signal,
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          agent: requestAgent,
-          thinkMode: requestThinkMode,
-          generatedImageHandled: Boolean(generatedImageAssistantMessage),
-          clarifyImageIntent:
-            imageIntentClassificationFailed &&
-            !explicitImageIntent &&
-            (
-              localImageIntent ||
-              IMAGE_ARTIFACT_PATTERN.test(userMessage.content) ||
-              isImageGenerationPrompt(userMessage.content)
-            ),
-          messages: updatedMessages.map((msg, index) => {
-            const isCurrentImage = msg === userMessage && msg.file?.type.startsWith("image/");
-            if (msg.file) {
-              return {
-                role: msg.role,
-                content: `${msg.content || ""}\n[Attachment: ${msg.file.name} (${msg.file.type}; ${msg.file.size} bytes)]`,
-                ...(isCurrentImage ? { imageUrl: msg.file.dataUrl } : {}),
-              };
-            }
-            return {
-              role: msg.role,
-              content: msg.imageDescription
-                ? `${msg.content}\nVisual details of the image: ${msg.imageDescription}`
-                : msg.content,
-              ...(shouldAskAboutGeneratedImage && index === updatedMessages.length - 1
-                ? { imageStoragePath: previousGeneratedImage?.imageStoragePath }
-                : {}),
-            };
-          }),
-        }),
-      });
-
-      const data = response.headers.get("content-type")?.includes("text/event-stream")
-        ? await readResearchResponse(response, (sites) => {
-            setResearchSitesByHistory((previous) => ({
-              ...previous,
-              [requestHistoryId]: sites,
-            }));
-          })
-        : await response.json() as ChatResponsePayload;
-      if (!response.ok) throw new Error(data.error || "Teller could not complete that request.");
+      let data = await requestChatResponse(
+        updatedMessages,
+        Boolean(generatedImageAssistantMessage),
+        shouldAskAboutGeneratedImage,
+        previousGeneratedImage?.imageStoragePath,
+        imageIntentClassificationFailed &&
+          !explicitImageIntent &&
+          (
+            localImageIntent ||
+            IMAGE_ARTIFACT_PATTERN.test(userMessage.content) ||
+            isImageGenerationPrompt(userMessage.content)
+          ),
+      );
+      if (data.errorIntent === "GENERATE_IMAGE" && isAuthenticated && !generatedImageAssistantMessage) {
+        const reference = hasImageUpload
+          ? { referenceImage: requestFile?.dataUrl }
+          : previousGeneratedImage?.imageReferenceDataUrl
+            ? { referenceImage: previousGeneratedImage.imageReferenceDataUrl }
+            : previousGeneratedImage?.imageStoragePath?.startsWith("postgres:")
+              ? { referenceImageStoragePath: previousGeneratedImage.imageStoragePath }
+              : previousGeneratedImage?.imageUrl
+                ? { referenceImage: previousGeneratedImage.imageUrl }
+                : {};
+        generatedImageAssistantMessage = await generateImageForChat(
+          requestHistoryId,
+          currentVisualDirection || userMessage.content,
+          requestController.signal,
+          reference,
+        );
+        if (!data.imageIntentHasOther) {
+          const nextMessages = [...updatedMessages, generatedImageAssistantMessage];
+          if (activeHistoryIdRef.current === requestHistoryId) setMessages(nextMessages);
+          updateHistoryMessages(requestHistoryId, nextMessages, { agent: requestAgent });
+          return;
+        }
+        data = await requestChatResponse(updatedMessages, true, false);
+      }
 
       const hasServerUsageCount = typeof data.usageCount === "number" && Number.isInteger(data.usageCount);
       if (typeof data.usageCount === "number" && Number.isInteger(data.usageCount)) {
@@ -3451,34 +3522,33 @@ export default function ChatWindow() {
                 </section>
               )}
 
-            {loading && activeAgent === "teller" && researchSites.length > 0 && (
-              <div
-                className="mr-auto mb-2 flex max-w-[85%] flex-wrap items-center gap-2"
-                role="status"
-                aria-label="Websites being researched"
-              >
-                <span className="text-xs text-neutral-400">Researching</span>
-                {researchSites.map((site) => (
-                  <span
-                    key={site}
-                    title={site}
-                    className="inline-flex max-w-48 items-center gap-1.5 rounded-full bg-neutral-800/80 px-2 py-1 text-[11px] text-neutral-300"
-                  >
-                    <ResearchSiteIcon site={site} />
-                    <span className="truncate">{site}</span>
-                  </span>
-                ))}
-              </div>
-            )}
             {loading && (
               <div
                 ref={isThinking ? thinkingStatusRef : null}
-                className="mr-auto flex min-h-24 w-full max-w-[85%] items-center justify-start py-4 [overflow-wrap:anywhere]"
+                className="mr-auto flex min-h-24 w-full max-w-[85%] items-center justify-start gap-3 py-4 [overflow-wrap:anywhere]"
                 role="status"
                 aria-label={isGeneratingImage
                   ? "Creating your image"
-                  : "Grope is thinking"}
+                  : researchSites.length > 0
+                    ? `Researching ${researchSites.length} websites; Grope is thinking`
+                    : "Grope is thinking"}
               >
+                {activeAgent === "teller" && researchSites.length > 0 && (
+                  <div
+                    className="flex max-w-[55%] shrink-0 flex-wrap items-center gap-1.5"
+                    aria-hidden="true"
+                  >
+                    {researchSites.map((site, index) => (
+                      <span
+                        key={site}
+                        className="research-favicon"
+                        style={{ animationDelay: `${index * 180}ms` }}
+                      >
+                        <ResearchSiteIcon site={site} />
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {isGeneratingImage ? (
                   <span className="pixel-loader pixel-loader--large" aria-hidden="true">
                     {Array.from({ length: 49 }, (_, index) => (
