@@ -3779,7 +3779,7 @@ export default function ChatWindow() {
                     </button>
                   </div>
                 )}
-                {isMainAgentWelcome && hasSession && messages.length > 0 && !selectedPromptAction && (
+                {isMainAgentWelcome && messages.length > 0 && !selectedPromptAction && (
                   <section aria-label="Suggested actions" className="mt-1 grid grid-cols-1 gap-1 px-1 pt-1">
                     {PROMPT_SUGGESTIONS.map((prompt) => (
                       <button
