@@ -434,6 +434,12 @@ function getPromptActionMessageContent(message: Message) {
   return `Create an image: ${prompt}`;
 }
 
+function resizePromptInput(textarea: HTMLTextAreaElement | null) {
+  if (!textarea) return;
+  textarea.style.height = "auto";
+  textarea.style.height = `${textarea.scrollHeight}px`;
+}
+
 function getModeGreeting(agent: AgentMode) {
   if (agent === "maps") return "Hi! I’m CyberMaps. What place or route would you like to explore?";
   if (agent === "monday") return "Hi! I’m your monday.com agent. What would you like to find or manage?";
@@ -1075,11 +1081,8 @@ export default function ChatWindow() {
   }, []);
 
   useEffect(() => {
-    const textarea = promptInputRef.current;
-    if (!textarea) return;
-    textarea.style.height = "auto";
-    textarea.style.height = `${textarea.scrollHeight}px`;
-  }, [input]);
+    resizePromptInput(promptInputRef.current);
+  }, [input, isRecording, isTranscribing]);
 
   useEffect(() => {
     const savedTheme = localStorage.getItem("teller_theme") as Theme | null;
@@ -1827,10 +1830,7 @@ export default function ChatWindow() {
   async function sendMessage(messageText = input, imageEditReference?: Message) {
     const requestPromptAction = selectedPromptAction;
     const trimmedMessage = messageText.trim();
-    const submittedMessage = [
-      trimmedMessage,
-      requestPromptAction === "image" ? selectedImageTemplatePrompt : null,
-    ].filter(Boolean).join("\n\n");
+    const submittedMessage = trimmedMessage;
     if (!submittedMessage) return;
     if (monthlyChatCount >= usageLimit && !getExplicitMemoryRequest(submittedMessage)) return;
     const requestHistoryId = activeHistoryIdRef.current;
@@ -3257,9 +3257,9 @@ export default function ChatWindow() {
                           ))}
                       </div>
                       {selectedImageTemplatePrompt && (
-                          <p className="mt-2 px-2 text-xs text-sky-200">
-                            Template selected. Your subject will be combined with its style prompt.
-                          </p>
+                        <p className="mt-2 px-2 text-xs text-sky-200">
+                          Template instructions are in your prompt and can be edited before sending.
+                        </p>
                       )}
                     </section>
                   )}
@@ -3478,7 +3478,7 @@ export default function ChatWindow() {
                   } ${
                     index === latestAssistantMessageIndex ? "chat-assistant-enter" : ""
                   }`
-                  : "group mr-auto w-fit min-w-0 max-w-[85%] self-start overflow-hidden rounded-[2rem] bg-blue-600 p-4 text-left [overflow-wrap:anywhere] shadow-md shadow-blue-950/30 transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none"}
+                  : "group ml-auto w-fit min-w-0 max-w-[85%] self-end overflow-hidden rounded-[2rem] bg-blue-600 p-4 text-left [overflow-wrap:anywhere] shadow-md shadow-blue-950/30 transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none"}
               >
                 {message.role === "user" && message.file && (
                   <div className="mb-3">
@@ -4009,12 +4009,17 @@ export default function ChatWindow() {
                   <textarea
                     ref={promptInputRef}
                     rows={1}
-                    className="order-3 max-h-[30dvh] min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-sm leading-5 text-white outline-none placeholder:text-neutral-500 sm:max-h-[45vh] sm:min-h-11 sm:px-2 sm:py-3"
+                    className="order-3 max-h-[45dvh] min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-sm leading-5 text-white outline-none placeholder:text-neutral-500 sm:max-h-[45vh] sm:min-h-11 sm:px-2 sm:py-3"
                     placeholder={selectedPromptAction ? "Complete your prompt..." : "Ask Grope anything..."}
                     value={input}
                     disabled={loading}
                     onChange={(event) => {
-                      setInput(event.target.value);
+                      const nextInput = event.target.value;
+                      setInput(nextInput);
+                      resizePromptInput(event.currentTarget);
+                      if (selectedImageTemplatePrompt && !nextInput.includes(selectedImageTemplatePrompt)) {
+                        setSelectedImageTemplatePrompt(null);
+                      }
                       promptSelectionRef.current = {
                         start: event.currentTarget.selectionStart,
                         end: event.currentTarget.selectionEnd,
@@ -4108,11 +4113,16 @@ export default function ChatWindow() {
                           key={template.label}
                           type="button"
                           onClick={() => {
+                            const basePrompt = selectedImageTemplatePrompt
+                              ? input.replace(selectedImageTemplatePrompt, "").trim()
+                              : input.trim();
+                            const nextInput = [basePrompt, template.prompt].filter(Boolean).join("\n\n");
+                            setInput(nextInput);
                             setSelectedImageTemplatePrompt(template.prompt);
                             requestAnimationFrame(() => {
                               const textarea = promptInputRef.current;
                               textarea?.focus();
-                              textarea?.setSelectionRange(textarea.value.length, textarea.value.length);
+                              textarea?.setSelectionRange(nextInput.length, nextInput.length);
                             });
                           }}
                           disabled={loading}
