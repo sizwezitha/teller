@@ -901,6 +901,7 @@ export default function ChatWindow() {
   const [input, setInput] = useState("");
   const [selectedPromptAction, setSelectedPromptAction] = useState<PromptAction | null>(null);
   const [selectedImageTemplatePrompt, setSelectedImageTemplatePrompt] = useState<string | null>(null);
+  const [showImageLoginPrompt, setShowImageLoginPrompt] = useState(false);
   const [isFormattingToolbarExpanded, setIsFormattingToolbarExpanded] = useState(false);
   const [hasPromptSelection, setHasPromptSelection] = useState(false);
   const [isPromptTextMenuOpen, setIsPromptTextMenuOpen] = useState(false);
@@ -1155,6 +1156,11 @@ export default function ChatWindow() {
             setMessages(mainAgentHistory.messages);
             setActiveAgent("teller");
             setActiveMapQuery("");
+            void generateConversationTitle(
+              mainAgentHistory.id,
+              mainAgentHistory.messages,
+              mainAgentHistory.title,
+            );
           } else {
             const initialMessages: Message[] = [
               {
@@ -1185,6 +1191,8 @@ export default function ChatWindow() {
         });
       // eslint-disable-next-line no-empty
     } catch (e) {}
+    // The title helper's changing identity is avoided; its auth dependencies are listed here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [getAccessTokenSilently, isAuthLoading, isAuthenticated]);
 
   useEffect(() => {
@@ -1668,8 +1676,10 @@ export default function ChatWindow() {
       .slice(0, 60);
     const existingTitle = existingTitleOverride ??
       histories.find((history) => history.id === historyId)?.title;
+    const isPlaceholderTitle = !existingTitle ||
+      /^(?:new chat|\.{2,}|…+)$/i.test(existingTitle.trim());
     if (
-      existingTitle &&
+      !isPlaceholderTitle &&
       existingTitle !== "New chat" &&
       existingTitle !== firstPromptTitle &&
       existingTitle !== legacyPromptTitle
@@ -1677,7 +1687,8 @@ export default function ChatWindow() {
     if (titleGenerationStartedRef.current.has(historyId)) return;
     titleGenerationStartedRef.current.add(historyId);
     setHistories((previous) => previous.map((history) => (
-      history.id === historyId && (!history.title || history.title === "New chat")
+      history.id === historyId &&
+      (!history.title || /^(?:new chat|\.{2,}|…+)$/i.test(history.title.trim()))
         ? { ...history, title: firstPromptTitle, updatedAt: Date.now() }
         : history
     )));
@@ -1832,6 +1843,17 @@ export default function ChatWindow() {
     const trimmedMessage = messageText.trim();
     const submittedMessage = trimmedMessage;
     if (!submittedMessage) return;
+    const requestsImageGeneration = requestPromptAction === "image" ||
+      isExplicitImageGenerationRequest(submittedMessage) ||
+      isImageModificationPrompt(submittedMessage) ||
+      isImageGenerationPrompt(submittedMessage);
+    if (authReady && !hasSession && requestsImageGeneration) {
+      setShowImageLoginPrompt(true);
+      setInput("");
+      setSelectedPromptAction(null);
+      setSelectedImageTemplatePrompt(null);
+      return;
+    }
     if (monthlyChatCount >= usageLimit && !getExplicitMemoryRequest(submittedMessage)) return;
     const requestHistoryId = activeHistoryIdRef.current;
     if (!requestHistoryId) return;
@@ -2020,7 +2042,7 @@ export default function ChatWindow() {
         shouldCreateImageVariation ||
         (previousVisualDirection && isImageGenerationPrompt(userMessage.content)),
       );
-      const shouldGenerateImage = requestPromptAction === "image" ||
+      const shouldGenerateImage = hasSession && (requestPromptAction === "image" ||
         (hasImageUpload
         ? explicitImageIntent ||
           isImageModificationPrompt(userMessage.content) ||
@@ -2031,7 +2053,7 @@ export default function ChatWindow() {
             (!imageIntentClassificationFailed && classifiedImageIntent) ||
             ((useImageIntentHeuristic || imageIntentClassificationFailed) &&
               isImageGenerationPrompt(userMessage.content))
-          ));
+          )));
       const shouldHandleOtherIntent = classifiedOtherIntent || (
         imageIntentClassificationFailed &&
         shouldGenerateImage &&
@@ -2801,14 +2823,14 @@ export default function ChatWindow() {
                   }`}
                 >
                   <LayoutGrid size={18} aria-hidden="true" />
-                  <span className="flex-1">Explore agents</span>
+                  <span className="flex-1">Explore</span>
                   <ChevronRight size={16} aria-hidden="true" />
                 </button>
                 {isExploreMenuOpen && (
                   <div
                     id="explore-agent-menu"
                     role="menu"
-                    aria-label="Explore agents"
+                    aria-label="Explore"
                     className="fixed right-2 top-1/4 z-50 w-max max-w-[calc(100vw-1rem)] rounded-xl border border-neutral-700 bg-neutral-900 p-1 shadow-xl md:absolute md:left-full md:right-auto md:top-0 md:ml-2"
                   >
                     {([
@@ -3617,7 +3639,7 @@ export default function ChatWindow() {
                             key={choice}
                             type="button"
                             onClick={() => void sendMessage(choice)}
-                            disabled={loading || (thinkMode ? thinkWouldExceedChatLimit : monthlyChatCount >= usageLimit)}
+                            disabled={!hasSession || loading || (thinkMode ? thinkWouldExceedChatLimit : monthlyChatCount >= usageLimit)}
                             className="rounded-full border border-neutral-600 bg-neutral-900/70 px-3 py-2 text-center text-xs leading-5 text-neutral-200 transition hover:border-neutral-400 hover:bg-neutral-700 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {choice}
@@ -3771,6 +3793,29 @@ export default function ChatWindow() {
         <div className={`${isMainAgentWelcome ? "shrink-0" : "sticky bottom-0 z-20"} px-2 py-1.5 sm:bottom-3 sm:px-6 sm:py-3`}>
           <div className="mx-auto w-full min-w-0 max-w-3xl">
             <div className="rounded-2xl bg-neutral-900/95 p-1.5 shadow-[0_16px_48px_rgba(0,0,0,0.45)] backdrop-blur-2xl sm:rounded-[2rem] sm:p-2">
+                {showImageLoginPrompt && authReady && !hasSession && (
+                  <div className="mb-1 flex items-center gap-3 rounded-xl border border-fuchsia-500/30 bg-fuchsia-950/30 px-3 py-2.5" role="alert">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-neutral-100">Log in to generate or edit images</p>
+                      <p className="mt-0.5 text-xs text-neutral-400">Your image request requires an account.</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => loginWithRedirect()}
+                      className="shrink-0 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-neutral-200"
+                    >
+                      Log in
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowImageLoginPrompt(false)}
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-neutral-800 hover:text-white"
+                      aria-label="Dismiss login prompt"
+                    >
+                      <X size={15} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
                 {pendingFile && (
                   <div className="mb-1 flex min-w-0 items-center gap-2 px-3 pt-1 text-xs text-neutral-300">
                     <Paperclip size={14} aria-hidden="true" />
@@ -4027,6 +4072,7 @@ export default function ChatWindow() {
                       setHasPromptSelection(false);
                     }}
                     onSelect={(event) => rememberPromptSelection(event.currentTarget)}
+                    onMouseUp={(event) => rememberPromptSelection(event.currentTarget)}
                     onKeyUp={(event) => rememberPromptSelection(event.currentTarget)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
@@ -4070,7 +4116,7 @@ export default function ChatWindow() {
                   type="button"
                   onClick={() => loading ? stopActiveRequest() : void sendMessage()}
                   disabled={!loading && (isTranscribing || (!input.trim() && !selectedImageTemplatePrompt && !pendingFile))}
-                  className={`order-6 flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:bg-neutral-700 disabled:text-neutral-400 sm:h-11 sm:w-11 ${loading ? "bg-neutral-700 text-neutral-100 hover:bg-neutral-600" : "bg-white text-neutral-950 hover:bg-neutral-200"}`}
+                  className={`order-6 flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:bg-neutral-700 disabled:text-neutral-400 sm:h-11 sm:w-11 ${loading ? "bg-blue-600 text-white hover:bg-blue-500" : "bg-white text-neutral-950 hover:bg-neutral-200"}`}
                   aria-label={loading ? (isGeneratingImage ? "Stop image generation" : "Stop response") : "Send message"}
                   title={loading ? (isGeneratingImage ? "Stop image generation" : "Stop response") : "Send message"}
                 >
@@ -4104,7 +4150,7 @@ export default function ChatWindow() {
                     </button>
                   </div>
                 )}
-                {selectedPromptAction === "image" && (
+                {hasSession && selectedPromptAction === "image" && (
                   <section aria-label="Image prompt templates" className="mt-2 px-1">
                     <p className="mb-2 px-2 text-xs font-medium text-neutral-400">Image templates</p>
                     <div className="grid grid-cols-3 gap-2">
@@ -4125,7 +4171,7 @@ export default function ChatWindow() {
                               textarea?.setSelectionRange(nextInput.length, nextInput.length);
                             });
                           }}
-                          disabled={loading}
+                          disabled={!hasSession || loading}
                           aria-pressed={selectedImageTemplatePrompt === template.prompt}
                           className={`min-w-0 overflow-hidden rounded-xl text-left text-xs text-neutral-300 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50 ${
                             selectedImageTemplatePrompt === template.prompt
@@ -4146,7 +4192,7 @@ export default function ChatWindow() {
                 )}
                 {isMainAgentWelcome && messages.length > 0 && !selectedPromptAction && (
                   <section aria-label="Suggested actions" className="mt-1 grid grid-cols-1 gap-1 px-1 pt-1">
-                    {PROMPT_SUGGESTIONS.map((prompt) => (
+                    {PROMPT_SUGGESTIONS.filter((prompt) => hasSession || prompt.action !== "image").map((prompt) => (
                       <button
                         key={prompt.label}
                         type="button"
@@ -4159,7 +4205,7 @@ export default function ChatWindow() {
                             textarea?.setSelectionRange(0, 0);
                           });
                         }}
-                        disabled={loading}
+                        disabled={!hasSession || loading}
                         className="flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm leading-5 text-neutral-200 transition hover:bg-neutral-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <prompt.icon

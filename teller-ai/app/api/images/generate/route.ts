@@ -42,6 +42,12 @@ export async function POST(request: Request) {
   try {
     const identity = await getAuthenticatedUser(request);
     const userId = identity?.sub ?? null;
+    if (!userId) {
+      return NextResponse.json(
+        { error: "Sign in to generate or edit images." },
+        { status: 401 },
+      );
+    }
 
     const body = await request.json();
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
