@@ -7,12 +7,18 @@ import {
   ArrowUp,
   ArrowLeft,
   BrainCircuit,
+  Bold,
   Check,
+  ChevronDown,
   ChevronRight,
   Download,
   Images,
   ImagePlus,
+  Italic,
   LayoutGrid,
+  Link2,
+  List,
+  ListOrdered,
   LoaderCircle,
   Mic,
   MapPin,
@@ -20,6 +26,7 @@ import {
   Pencil,
   PenLine,
   Paperclip,
+  Pilcrow,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
@@ -28,6 +35,7 @@ import {
   Sun,
   Moon,
   Monitor,
+  Type,
   Wrench,
   Volume2,
   X,
@@ -48,6 +56,27 @@ const PROMPT_SUGGESTIONS = [
   { action: "write", label: "Write or edit", icon: PenLine },
   { action: "search", label: "Search the web", icon: Search },
 ] satisfies Array<{ action: PromptAction; label: string; icon: typeof ImagePlus }>;
+
+const IMAGE_PROMPT_TEMPLATES = [
+  {
+    label: "Awkward Paint doodle",
+    thumbnail: "/image-templates/awkward-doodle.svg",
+    alt: "Rough mouse-drawn person on a white canvas",
+    prompt: "Redraw the attached image in the most clumsy, scribbly, and utterly pathetic way possible. Use a white background, and make it look like it was drawn in an old computer painting program with a mouse. It should be vaguely similar but also not really, kind of matching but also off in a confusing, awkward way, with that low-quality pixel-by-pixel feel that really emphasizes how ridiculously bad it is. Actually, you know what, whatever, just draw it however you want.",
+  },
+  {
+    label: "Sticker illustration",
+    thumbnail: "/image-templates/sticker.svg",
+    alt: "Bright outlined character sticker",
+    prompt: "Create a playful sticker illustration of the requested subject, with bold clean outlines, simple shapes, bright colors, and a thick white die-cut border.",
+  },
+  {
+    label: "Retro pixel art",
+    thumbnail: "/image-templates/pixel-art.svg",
+    alt: "Small retro pixel-art character",
+    prompt: "Create a charming low-resolution pixel-art illustration of the requested subject, using crisp square pixels, a limited color palette, and a nostalgic retro-game look.",
+  },
+] as const;
 
 const PROMPT_ACTION_ICON_COLORS: Record<PromptAction, string> = {
   image: "text-fuchsia-300",
@@ -390,6 +419,19 @@ function getVoiceContent(message: Message) {
   return message.imageUrl && message.imageDescription
     ? message.imageDescription
     : message.content;
+}
+
+function getPromptActionMessageContent(message: Message) {
+  if (message.role !== "user" || message.promptAction !== "image") return message.content;
+
+  const prompt = message.content
+    .replace(/^\s*create\s+(?:an?|a)\s+image(?:\s+or\s+sticker)?\s*/i, "")
+    .replace(/^\s*create\s+or\s+edit\s+image\s*/i, "")
+    .trim();
+  if (!prompt) return "Create an image";
+  if (/^of\b/i.test(prompt)) return `Create an image ${prompt}`;
+  if (/^(?:a|an)\b/i.test(prompt)) return `Create an image of ${prompt}`;
+  return `Create an image: ${prompt}`;
 }
 
 function getModeGreeting(agent: AgentMode) {
@@ -852,10 +894,18 @@ export default function ChatWindow() {
 
   const [input, setInput] = useState("");
   const [selectedPromptAction, setSelectedPromptAction] = useState<PromptAction | null>(null);
+  const [selectedImageTemplatePrompt, setSelectedImageTemplatePrompt] = useState<string | null>(null);
+  const [isFormattingToolbarExpanded, setIsFormattingToolbarExpanded] = useState(false);
+  const [hasPromptSelection, setHasPromptSelection] = useState(false);
+  const [isPromptTextMenuOpen, setIsPromptTextMenuOpen] = useState(false);
+  const [isPromptLinkEditorOpen, setIsPromptLinkEditorOpen] = useState(false);
+  const [promptLinkUrl, setPromptLinkUrl] = useState("https://");
+  const [promptLinkError, setPromptLinkError] = useState("");
   const [thinkMode, setThinkMode] = useState(false);
   const [imageEditTarget, setImageEditTarget] = useState<Message | null>(null);
   const [imageEditPrompt, setImageEditPrompt] = useState("");
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const promptSelectionRef = useRef({ start: 0, end: 0 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isAttachmentMenuOpen, setIsAttachmentMenuOpen] = useState(false);
   const [speechError, setSpeechError] = useState("");
@@ -1596,7 +1646,11 @@ export default function ChatWindow() {
   ) {
     const userMessages = conversationMessages
       .filter((message) => message.role === "user" && message.content.trim())
-      .slice(0, 2);
+      .slice(0, 2)
+      .map((message) => ({
+        ...message,
+        content: getPromptActionMessageContent(message),
+      }));
     if (userMessages.length === 0) return;
     const firstPromptTitle = userMessages[0].content.slice(0, 60);
     const legacyPromptTitle = userMessages
@@ -1773,7 +1827,10 @@ export default function ChatWindow() {
   async function sendMessage(messageText = input, imageEditReference?: Message) {
     const requestPromptAction = selectedPromptAction;
     const trimmedMessage = messageText.trim();
-    const submittedMessage = trimmedMessage;
+    const submittedMessage = [
+      trimmedMessage,
+      requestPromptAction === "image" ? selectedImageTemplatePrompt : null,
+    ].filter(Boolean).join("\n\n");
     if (!submittedMessage) return;
     if (monthlyChatCount >= usageLimit && !getExplicitMemoryRequest(submittedMessage)) return;
     const requestHistoryId = activeHistoryIdRef.current;
@@ -1801,6 +1858,7 @@ export default function ChatWindow() {
     setMessages(updatedMessages);
     setInput("");
     setSelectedPromptAction(null);
+    setSelectedImageTemplatePrompt(null);
     if (requestHistoryId) {
       setHistoryLoading(requestHistoryId, true);
       updateHistoryMessages(
@@ -2000,6 +2058,8 @@ export default function ChatWindow() {
               ].filter(Boolean).join("\n")
             : previousVisualDirection && isImageGenerationPrompt(userMessage.content)
               ? `Create an image using this visual direction: ${previousVisualDirection}`
+              : requestPromptAction === "image" && !hasImageUpload && !previousGeneratedImage
+                ? getPromptActionMessageContent(userMessage)
               : userMessage.content);
         const reference = hasImageUpload
           ? { referenceImage: requestFile?.dataUrl }
@@ -2586,6 +2646,87 @@ export default function ChatWindow() {
     (prompt) => prompt.action === selectedPromptAction,
   );
 
+  function rememberPromptSelection(textarea = promptInputRef.current) {
+    if (!textarea) return;
+    const selection = {
+      start: textarea.selectionStart,
+      end: textarea.selectionEnd,
+    };
+    promptSelectionRef.current = selection;
+    const hasSelection = selection.start < selection.end;
+    setHasPromptSelection(hasSelection);
+    if (hasSelection) setIsFormattingToolbarExpanded(true);
+  }
+
+  function replacePromptSelection(
+    replacement: string,
+    selectionStart: number,
+    selectionEnd: number,
+  ) {
+    const textarea = promptInputRef.current;
+    const { start, end } = promptSelectionRef.current;
+    if (!textarea || start === end) return;
+    const nextInput = `${input.slice(0, start)}${replacement}${input.slice(end)}`;
+    setInput(nextInput);
+    promptSelectionRef.current = { start: selectionStart, end: selectionEnd };
+    setHasPromptSelection(selectionStart < selectionEnd);
+    requestAnimationFrame(() => {
+      textarea.focus();
+      textarea.setSelectionRange(selectionStart, selectionEnd);
+    });
+  }
+
+  function wrapSelectedPromptText(before: string, after = before) {
+    const { start, end } = promptSelectionRef.current;
+    if (start === end) return;
+    const selectedText = input.slice(start, end);
+    replacePromptSelection(
+      `${before}${selectedText}${after}`,
+      start + before.length,
+      start + before.length + selectedText.length,
+    );
+  }
+
+  function formatSelectedPromptLines(format: "paragraph" | "numbered" | "bulleted") {
+    const { start, end } = promptSelectionRef.current;
+    if (start === end) return;
+    const selectedText = input.slice(start, end);
+    const lines = selectedText.split("\n").map((line) => (
+      line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")
+    ));
+    let numberedItem = 0;
+    const formattedLines = lines.map((line) => {
+      if (!line.trim() || format === "paragraph") return line;
+      if (format === "numbered") numberedItem += 1;
+      return `${format === "numbered" ? `${numberedItem}.` : "-"} ${line}`;
+    });
+    const replacement = formattedLines.join("\n");
+    replacePromptSelection(replacement, start, start + replacement.length);
+    setIsPromptTextMenuOpen(false);
+  }
+
+  function applyPromptLink() {
+    const { start, end } = promptSelectionRef.current;
+    if (start === end) return;
+    let url: URL;
+    try {
+      url = new URL(promptLinkUrl.trim());
+    } catch {
+      setPromptLinkError("Enter a complete link beginning with https://.");
+      return;
+    }
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+      setPromptLinkError("Only http and https links are supported.");
+      return;
+    }
+    const selectedText = input.slice(start, end);
+    const markdownLink = `[${selectedText}](${url.toString()})`;
+    replacePromptSelection(markdownLink, start + 1, start + 1 + selectedText.length);
+    setPromptLinkError("");
+    setIsPromptLinkEditorOpen(false);
+    setPromptLinkUrl("https://");
+  }
+
   return (
     <div data-theme={theme} className="flex h-screen bg-neutral-900 text-white">
       <aside className={`fixed inset-y-0 left-0 z-40 w-72 transform border-r border-neutral-800 bg-neutral-900 p-4 transition-[transform,box-shadow,border-color] duration-300 ease-out hover:border-sky-400/20 hover:shadow-[4px_0_24px_rgba(56,189,248,0.08)] active:scale-[0.995] md:static md:translate-x-0 ${isHistoryVisible ? 'md:block' : 'md:hidden'} ${isSidebarOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`} aria-hidden={!isSidebarOpen && true}>
@@ -3115,6 +3256,11 @@ export default function ChatWindow() {
                             </article>
                           ))}
                       </div>
+                      {selectedImageTemplatePrompt && (
+                          <p className="mt-2 px-2 text-xs text-sky-200">
+                            Template selected. Your subject will be combined with its style prompt.
+                          </p>
+                      )}
                     </section>
                   )}
 
@@ -3314,8 +3460,14 @@ export default function ChatWindow() {
           </section>
         ) : (
           <>
-        <div ref={messagesScrollRef} className="min-h-0 flex-1 overflow-y-auto p-4 modern-scroll">
-          <div className={`mx-auto min-w-0 max-w-3xl space-y-4 ${isMainAgentWelcome ? "flex min-h-full flex-col justify-end" : ""} ${isThinking ? "pb-[70vh]" : ""}`}>
+        <div className={`flex min-h-0 flex-1 flex-col ${isMainAgentWelcome ? "justify-center overflow-y-auto" : ""}`}>
+        <div
+          ref={messagesScrollRef}
+          className={`min-h-0 ${
+            isMainAgentWelcome ? "flex-none overflow-visible" : "flex-1 overflow-y-auto"
+          } p-4 modern-scroll`}
+        >
+          <div className={`mx-auto flex min-w-0 max-w-3xl flex-col space-y-4 ${isThinking ? "pb-[70vh]" : ""}`}>
             {messages.map((message, index) => (
               shouldHideWelcomeGreeting && index === 0 ? null :
               <div
@@ -3326,7 +3478,7 @@ export default function ChatWindow() {
                   } ${
                     index === latestAssistantMessageIndex ? "chat-assistant-enter" : ""
                   }`
-                  : "group mr-auto min-w-0 max-w-[85%] overflow-hidden rounded-[2rem] bg-blue-600 p-4 text-left [overflow-wrap:anywhere] shadow-md shadow-blue-950/30 transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none"}
+                  : "group mr-auto w-fit min-w-0 max-w-[85%] self-start overflow-hidden rounded-[2rem] bg-blue-600 p-4 text-left [overflow-wrap:anywhere] shadow-md shadow-blue-950/30 transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none"}
               >
                 {message.role === "user" && message.file && (
                   <div className="mb-3">
@@ -3446,7 +3598,7 @@ export default function ChatWindow() {
                     </ProgressiveResponse>
                   ) : (
                     <FormattedMessage
-                      content={message.content}
+                      content={getPromptActionMessageContent(message)}
                       showCodeCopy={message.role === "assistant"}
                       onCopyCode={(code) => void copyText(code, index)}
                     />
@@ -3616,7 +3768,7 @@ export default function ChatWindow() {
           </div>
         </div>
 
-        <div className="sticky bottom-0 z-20 px-2 py-1.5 sm:bottom-3 sm:px-6 sm:py-3">
+        <div className={`${isMainAgentWelcome ? "shrink-0" : "sticky bottom-0 z-20"} px-2 py-1.5 sm:bottom-3 sm:px-6 sm:py-3`}>
           <div className="mx-auto w-full min-w-0 max-w-3xl">
             <div className="rounded-2xl bg-neutral-900/95 p-1.5 shadow-[0_16px_48px_rgba(0,0,0,0.45)] backdrop-blur-2xl sm:rounded-[2rem] sm:p-2">
                 {pendingFile && (
@@ -3634,6 +3786,162 @@ export default function ChatWindow() {
                     </button>
                   </div>
                 )}
+                <div className="px-2 pt-1">
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      const shouldExpand = !isFormattingToolbarExpanded;
+                      setIsFormattingToolbarExpanded(shouldExpand);
+                      if (!shouldExpand) {
+                        setIsPromptTextMenuOpen(false);
+                        setIsPromptLinkEditorOpen(false);
+                      }
+                    }}
+                    aria-expanded={isFormattingToolbarExpanded}
+                    aria-controls="prompt-formatting-toolbar"
+                    className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-neutral-400 transition hover:bg-neutral-800 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+                  >
+                    <Type size={15} aria-hidden="true" />
+                    Formatting
+                    <ChevronDown
+                      size={13}
+                      className={`transition-transform duration-200 ${isFormattingToolbarExpanded ? "rotate-180" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <div
+                    id="prompt-formatting-toolbar"
+                    aria-hidden={!isFormattingToolbarExpanded}
+                    inert={!isFormattingToolbarExpanded}
+                    className={`origin-top-left overflow-hidden transition-[max-height,opacity,transform] duration-200 ease-out ${
+                      isFormattingToolbarExpanded
+                        ? "mt-1 max-h-40 scale-y-100 opacity-100"
+                        : "pointer-events-none max-h-0 scale-y-95 opacity-0"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1 py-1">
+                      <button
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => wrapSelectedPromptText("**")}
+                        disabled={!hasPromptSelection || loading}
+                        aria-label="Bold selected text"
+                        title="Bold"
+                        className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-300 transition hover:bg-neutral-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Bold size={16} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => wrapSelectedPromptText("*")}
+                        disabled={!hasPromptSelection || loading}
+                        aria-label="Italicize selected text"
+                        title="Italics"
+                        className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-300 transition hover:bg-neutral-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Italic size={16} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          setPromptLinkError("");
+                          setIsPromptLinkEditorOpen((open) => !open);
+                        }}
+                        disabled={!hasPromptSelection || loading}
+                        aria-label="Add link to selected text"
+                        title="Link"
+                        className="flex h-8 w-8 items-center justify-center rounded-md text-neutral-300 transition hover:bg-neutral-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Link2 size={16} aria-hidden="true" />
+                      </button>
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => setIsPromptTextMenuOpen((open) => !open)}
+                          disabled={!hasPromptSelection || loading}
+                          aria-haspopup="menu"
+                          aria-expanded={isPromptTextMenuOpen}
+                          className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs text-neutral-300 transition hover:bg-neutral-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          Text
+                          <ChevronDown size={13} aria-hidden="true" />
+                        </button>
+                        {isPromptTextMenuOpen && (
+                          <div
+                            role="menu"
+                            aria-label="Text format"
+                            className="absolute left-0 top-9 z-40 w-44 rounded-xl border border-neutral-700 bg-neutral-900 p-1 shadow-xl"
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => formatSelectedPromptLines("paragraph")}
+                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-neutral-200 hover:bg-neutral-800"
+                            >
+                              <Pilcrow size={15} aria-hidden="true" />
+                              Paragraph
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => formatSelectedPromptLines("numbered")}
+                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-neutral-200 hover:bg-neutral-800"
+                            >
+                              <ListOrdered size={15} aria-hidden="true" />
+                              Numbered list
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => formatSelectedPromptLines("bulleted")}
+                              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-neutral-200 hover:bg-neutral-800"
+                            >
+                              <List size={15} aria-hidden="true" />
+                              Bulleted list
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    {isPromptLinkEditorOpen && (
+                      <div className="flex flex-wrap items-start gap-2 py-1">
+                        <div className="min-w-[12rem] flex-1">
+                          <input
+                            type="url"
+                            value={promptLinkUrl}
+                            onChange={(event) => setPromptLinkUrl(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                applyPromptLink();
+                              }
+                              if (event.key === "Escape") setIsPromptLinkEditorOpen(false);
+                            }}
+                            placeholder="https://example.com"
+                            aria-label="Link URL"
+                            className="h-8 w-full rounded-md border border-neutral-700 bg-neutral-950 px-2 text-xs text-white outline-none placeholder:text-neutral-500 focus:border-sky-400"
+                          />
+                          {promptLinkError && <p className="mt-1 text-xs text-rose-300" role="alert">{promptLinkError}</p>}
+                        </div>
+                        <button
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={applyPromptLink}
+                          className="h-8 rounded-md bg-sky-400 px-3 text-xs font-medium text-neutral-950 hover:bg-sky-300"
+                        >
+                          Apply link
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
                 <div className="flex min-w-0 items-end gap-1 sm:gap-2">
                 <div className="relative order-1 shrink-0 self-center">
                   <input
@@ -3705,7 +4013,16 @@ export default function ChatWindow() {
                     placeholder={selectedPromptAction ? "Complete your prompt..." : "Ask Grope anything..."}
                     value={input}
                     disabled={loading}
-                    onChange={(e) => setInput(e.target.value)}
+                    onChange={(event) => {
+                      setInput(event.target.value);
+                      promptSelectionRef.current = {
+                        start: event.currentTarget.selectionStart,
+                        end: event.currentTarget.selectionEnd,
+                      };
+                      setHasPromptSelection(false);
+                    }}
+                    onSelect={(event) => rememberPromptSelection(event.currentTarget)}
+                    onKeyUp={(event) => rememberPromptSelection(event.currentTarget)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
@@ -3747,7 +4064,7 @@ export default function ChatWindow() {
                 <button
                   type="button"
                   onClick={() => loading ? stopActiveRequest() : void sendMessage()}
-                  disabled={!loading && (isTranscribing || (!input.trim() && !pendingFile))}
+                  disabled={!loading && (isTranscribing || (!input.trim() && !selectedImageTemplatePrompt && !pendingFile))}
                   className={`order-6 flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:bg-neutral-700 disabled:text-neutral-400 sm:h-11 sm:w-11 ${loading ? "bg-neutral-700 text-neutral-100 hover:bg-neutral-600" : "bg-white text-neutral-950 hover:bg-neutral-200"}`}
                   aria-label={loading ? (isGeneratingImage ? "Stop image generation" : "Stop response") : "Send message"}
                   title={loading ? (isGeneratingImage ? "Stop image generation" : "Stop response") : "Send message"}
@@ -3769,7 +4086,10 @@ export default function ChatWindow() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => setSelectedPromptAction(null)}
+                      onClick={() => {
+                        setSelectedPromptAction(null);
+                        setSelectedImageTemplatePrompt(null);
+                      }}
                       disabled={loading}
                       className="rounded px-1.5 py-1 text-xs text-neutral-400 transition hover:bg-neutral-800 hover:text-white disabled:opacity-50"
                       aria-label="Remove prompt label"
@@ -3778,6 +4098,41 @@ export default function ChatWindow() {
                       Remove
                     </button>
                   </div>
+                )}
+                {selectedPromptAction === "image" && (
+                  <section aria-label="Image prompt templates" className="mt-2 px-1">
+                    <p className="mb-2 px-2 text-xs font-medium text-neutral-400">Image templates</p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {IMAGE_PROMPT_TEMPLATES.map((template) => (
+                        <button
+                          key={template.label}
+                          type="button"
+                          onClick={() => {
+                            setSelectedImageTemplatePrompt(template.prompt);
+                            requestAnimationFrame(() => {
+                              const textarea = promptInputRef.current;
+                              textarea?.focus();
+                              textarea?.setSelectionRange(textarea.value.length, textarea.value.length);
+                            });
+                          }}
+                          disabled={loading}
+                          aria-pressed={selectedImageTemplatePrompt === template.prompt}
+                          className={`min-w-0 overflow-hidden rounded-xl text-left text-xs text-neutral-300 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50 ${
+                            selectedImageTemplatePrompt === template.prompt
+                              ? "bg-neutral-800 ring-1 ring-sky-400/60"
+                              : "hover:bg-neutral-800"
+                          }`}
+                        >
+                          <img
+                            src={template.thumbnail}
+                            alt={template.alt}
+                            className="aspect-[3/2] w-full rounded-lg object-cover"
+                          />
+                          <span className="block truncate px-2 py-2">{template.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
                 )}
                 {isMainAgentWelcome && messages.length > 0 && !selectedPromptAction && (
                   <section aria-label="Suggested actions" className="mt-1 grid grid-cols-1 gap-1 px-1 pt-1">
@@ -3816,6 +4171,7 @@ export default function ChatWindow() {
                 : "Sign in to save personal memories."}
             </p>
           </div>
+        </div>
         </div>
           </>
         )}
