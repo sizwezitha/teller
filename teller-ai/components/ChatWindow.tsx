@@ -3545,14 +3545,9 @@ export default function ChatWindow() {
                       type="button"
                       onClick={() => {
                         const existingPrompt = input.trim();
-                        const selectedPrefix = PROMPT_SUGGESTIONS.find(
-                          (suggestion) => suggestion.action === selectedPromptAction,
-                        )?.label;
-                        const promptBody = selectedPrefix && existingPrompt.startsWith(selectedPrefix)
-                          ? existingPrompt.slice(selectedPrefix.length).trimStart()
-                          : existingPrompt.startsWith(prompt.label)
-                            ? existingPrompt.slice(prompt.label.length).trimStart()
-                            : existingPrompt;
+                        const promptBody = existingPrompt.startsWith(prompt.label)
+                          ? existingPrompt.slice(prompt.label.length).trimStart()
+                          : existingPrompt;
                         const nextPrompt = `${prompt.label}${promptBody ? ` ${promptBody}` : " "}`;
                         setSelectedPromptAction(prompt.action);
                         setInput(nextPrompt);
