@@ -38,6 +38,7 @@ import {
   Type,
   Wrench,
   Volume2,
+  VenetianMask,
   X,
 } from "lucide-react";
 import katex from "katex";
@@ -893,6 +894,18 @@ export default function ChatWindow() {
   const [histories, setHistories] = useState<HistoryItem[]>([]);
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
   const activeHistoryIdRef = useRef<string | null>(null);
+  const incognitoReturnRef = useRef<{
+    historyId: string | null;
+    activeAgent: AgentMode;
+    mapQuery: string;
+    messages: Message[];
+    historyVisible: boolean;
+    input: string;
+    selectedPromptAction: PromptAction | null;
+    selectedImageTemplatePrompt: string | null;
+    pendingFile: Message["file"] | null;
+  } | null>(null);
+  const [isIncognito, setIsIncognito] = useState(false);
   const [activeAgent, setActiveAgent] = useState<AgentMode>("teller");
   const [activeMapQuery, setActiveMapQuery] = useState("");
   const historyHydratedRef = useRef(false);
@@ -1101,6 +1114,10 @@ export default function ChatWindow() {
     if (isAuthLoading) return;
 
     historyHydratedRef.current = false;
+    if (!isAuthenticated) {
+      incognitoReturnRef.current = null;
+      setIsIncognito(false);
+    }
     try {
       selectHistory(null);
       setActiveAgent("teller");
@@ -1233,7 +1250,7 @@ export default function ChatWindow() {
 
   // Persist active history whenever messages change
   useEffect(() => {
-    if (!activeHistoryId) return;
+    if (!activeHistoryId || isIncognito) return;
     setHistories((prev) => {
       const next = prev.slice();
       const idx = next.findIndex((h) => h.id === activeHistoryId);
@@ -1255,10 +1272,10 @@ export default function ChatWindow() {
       }
       return next;
     });
-  }, [messages, activeAgent, activeMapQuery, activeHistoryId]);
+  }, [messages, activeAgent, activeMapQuery, activeHistoryId, isIncognito]);
 
   useEffect(() => {
-    if (!isAuthenticated || !historyHydratedRef.current) return;
+    if (isIncognito || !isAuthenticated || !historyHydratedRef.current) return;
     let cancelled = false;
     getAccessTokenSilently()
       .then((token) =>
@@ -1287,7 +1304,7 @@ export default function ChatWindow() {
     return () => {
       cancelled = true;
     };
-  }, [getAccessTokenSilently, histories, isAuthenticated]);
+  }, [getAccessTokenSilently, histories, isAuthenticated, isIncognito]);
 
   useEffect(() => {
     if (!isToolsOpen || isAuthLoading || !isAuthenticated) return;
@@ -1343,6 +1360,7 @@ export default function ChatWindow() {
   }, [getAccessTokenSilently, integrationRefreshKey, isAuthenticated, isAuthLoading, isToolsOpen]);
 
   function switchMode(mode: AgentMode) {
+    if (isIncognito) return;
     setIsModeMenuOpen(false);
     setIsExploreMenuOpen(false);
     if (mode === activeAgent) {
@@ -1365,7 +1383,66 @@ export default function ChatWindow() {
     setIsToolsOpen(false);
   }
 
+  function toggleIncognito() {
+    if (!hasSession || !historyHydratedRef.current || activeAgent !== "teller" || loading) return;
+    if (isIncognito) {
+      const previous = incognitoReturnRef.current;
+      incognitoReturnRef.current = null;
+      setIsIncognito(false);
+      if (previous?.historyId) {
+        const history = histories.find((item) => item.id === previous.historyId);
+        selectHistory(previous.historyId);
+        setActiveAgent(previous.activeAgent);
+        setActiveMapQuery(history?.mapQuery ?? previous.mapQuery);
+        setMessages(history?.messages ?? previous.messages);
+        setIsHistoryVisible(previous.historyVisible);
+      } else if (previous) {
+        selectHistory(null);
+        setActiveAgent(previous.activeAgent);
+        setActiveMapQuery(previous.mapQuery);
+        setMessages(previous.messages);
+        setIsHistoryVisible(previous.historyVisible);
+      }
+      if (previous) {
+        setInput(previous.input);
+        setSelectedPromptAction(previous.selectedPromptAction);
+        setSelectedImageTemplatePrompt(previous.selectedImageTemplatePrompt);
+        setPendingFile(previous.pendingFile);
+      }
+      return;
+    }
+
+    incognitoReturnRef.current = {
+      historyId: activeHistoryId,
+      activeAgent,
+      mapQuery: activeMapQuery,
+      messages,
+      historyVisible: isHistoryVisible,
+      input,
+      selectedPromptAction,
+      selectedImageTemplatePrompt,
+      pendingFile,
+    };
+    const temporaryHistoryId = `incognito-${Date.now()}`;
+    selectHistory(temporaryHistoryId);
+    setActiveAgent("teller");
+    setActiveMapQuery("");
+    setMessages([{
+      role: "assistant",
+      content: getTellerGreeting(),
+      createdAt: Date.now(),
+    }]);
+    setInput("");
+    setSelectedPromptAction(null);
+    setSelectedImageTemplatePrompt(null);
+    setPendingFile(null);
+    setIsHistoryVisible(false);
+    setIsSidebarOpen(false);
+    setIsIncognito(true);
+  }
+
   function createNewChat(agent: AgentMode = activeAgent) {
+    if (isIncognito) return;
     const id = Date.now().toString();
     const initialMessages: Message[] = [
       {
@@ -1436,6 +1513,7 @@ export default function ChatWindow() {
   }
 
   function loadHistory(id: string) {
+    if (isIncognito) return;
     const h = histories.find((x) => x.id === id);
     if (!h) return;
     selectHistory(id);
@@ -1655,6 +1733,7 @@ export default function ChatWindow() {
     conversationMessages: Message[],
     existingTitleOverride?: string,
   ) {
+    if (isIncognito) return;
     const userMessages = conversationMessages
       .filter((message) => message.role === "user" && message.content.trim())
       .slice(0, 2)
@@ -1750,7 +1829,7 @@ export default function ChatWindow() {
     nextMessages: Message[],
     updates: Partial<Pick<HistoryItem, "agent" | "mapQuery" | "mapEmbedUrl">> = {},
   ) {
-    if (!historyId) return;
+    if (!historyId || isIncognito) return;
     const updatedAt = Date.now();
     setHistories((previous) => previous.map((history) => (
       history.id === historyId
@@ -3047,10 +3126,12 @@ export default function ChatWindow() {
         <header className="sticky top-0 z-30 shrink-0 border-b border-neutral-800 bg-neutral-900 p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <button className="flex h-10 w-10 items-center justify-center rounded-md bg-neutral-800 text-neutral-300 transition hover:bg-neutral-700 hover:text-white md:hidden" onClick={() => setIsSidebarOpen((s) => !s)} aria-label="Open chat sidebar" title="Open chat sidebar">
-                <PanelLeftOpen size={20} aria-hidden="true" />
-              </button>
-              {!isHistoryVisible && (
+              {!isIncognito && (
+                <button className="flex h-10 w-10 items-center justify-center rounded-md bg-neutral-800 text-neutral-300 transition hover:bg-neutral-700 hover:text-white md:hidden" onClick={() => setIsSidebarOpen((s) => !s)} aria-label="Open chat sidebar" title="Open chat sidebar">
+                  <PanelLeftOpen size={20} aria-hidden="true" />
+                </button>
+              )}
+              {!isIncognito && !isHistoryVisible && (
                 <button
                   type="button"
                   className="hidden h-10 w-10 items-center justify-center rounded-md bg-neutral-800 text-neutral-300 transition hover:bg-neutral-700 hover:text-white md:inline-flex"
@@ -3074,6 +3155,23 @@ export default function ChatWindow() {
               </div>
             </div>
             <div className="flex items-center gap-2">
+              {hasSession && activeAgent === "teller" && (
+                <button
+                  type="button"
+                  onClick={toggleIncognito}
+                  disabled={loading || !historyHydratedRef.current}
+                  aria-label={isIncognito ? "Turn off Incognito mode" : "Start Incognito chat"}
+                  aria-pressed={isIncognito}
+                  title={isIncognito ? "Turn off Incognito mode" : "Start Incognito chat"}
+                  className={`flex h-10 w-10 items-center justify-center rounded-full border shadow-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-not-allowed disabled:opacity-50 ${
+                    isIncognito
+                      ? "border-violet-300/70 bg-violet-400/15 text-violet-200 shadow-[0_0_18px_rgba(167,139,250,0.2)]"
+                      : "border-neutral-700 bg-neutral-900/70 text-neutral-300 hover:border-violet-300/60 hover:bg-neutral-800 hover:text-violet-200"
+                  }`}
+                >
+                  <VenetianMask size={18} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+              )}
               {activeAgent !== "teller" && (
                 <button
                   type="button"
