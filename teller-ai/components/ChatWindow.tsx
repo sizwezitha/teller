@@ -79,6 +79,21 @@ const IMAGE_PROMPT_TEMPLATES = [
   },
 ] as const;
 
+const WRITE_PROMPT_TEMPLATES = [
+  {
+    label: "Rewrite for clarity",
+    prompt: "Rewrite my text so it feels clearer, cleaner, and easier to read. Here is my text:",
+  },
+  {
+    label: "Improve flow",
+    prompt: "Improve the flow of my text so it reads smoothly and naturally. Here is my text:",
+  },
+  {
+    label: "Strengthen an argument",
+    prompt: "Strengthen the argument in my text so it is more convincing, logical, and well-supported. Here is my text:",
+  },
+] as const;
+
 const PROMPT_ACTION_ICON_COLORS: Record<PromptAction, string> = {
   image: "text-fuchsia-300",
   write: "text-amber-300",
@@ -817,7 +832,7 @@ function FormattedMessage({ content, onCopyCode, showCodeCopy = true }: { conten
         <div key={`code-${index}`} className="my-3 overflow-hidden rounded-lg border border-neutral-700 bg-neutral-950">
           <div className="flex items-center justify-between border-b border-neutral-700 px-3 py-2 text-xs text-neutral-400">
             <span>{language}</span>
-            {showCodeCopy && <button type="button" onClick={() => onCopyCode(code)} className="rounded bg-neutral-800 px-2 py-1 text-xl leading-none text-neutral-200 hover:bg-neutral-700" aria-label="Copy code" title="Copy code">⧉</button>}
+            {showCodeCopy && <button type="button" onClick={() => onCopyCode(code)} className="select-none rounded bg-neutral-800 px-2 py-1 text-xl leading-none text-neutral-200 hover:bg-neutral-700" aria-label="Copy code" title="Copy code">⧉</button>}
           </div>
           <pre className="overflow-x-auto p-3 text-xs leading-6 text-emerald-100"><code>{code}</code></pre>
         </div>,
@@ -903,6 +918,7 @@ export default function ChatWindow() {
     input: string;
     selectedPromptAction: PromptAction | null;
     selectedImageTemplatePrompt: string | null;
+    selectedWriteTemplatePrompt: string | null;
     pendingFile: Message["file"] | null;
   } | null>(null);
   const [isIncognito, setIsIncognito] = useState(false);
@@ -914,6 +930,7 @@ export default function ChatWindow() {
   const [input, setInput] = useState("");
   const [selectedPromptAction, setSelectedPromptAction] = useState<PromptAction | null>(null);
   const [selectedImageTemplatePrompt, setSelectedImageTemplatePrompt] = useState<string | null>(null);
+  const [selectedWriteTemplatePrompt, setSelectedWriteTemplatePrompt] = useState<string | null>(null);
   const [showImageLoginPrompt, setShowImageLoginPrompt] = useState(false);
   const [isFormattingToolbarExpanded, setIsFormattingToolbarExpanded] = useState(false);
   const [hasPromptSelection, setHasPromptSelection] = useState(false);
@@ -925,6 +942,14 @@ export default function ChatWindow() {
   const [imageEditTarget, setImageEditTarget] = useState<Message | null>(null);
   const [imageEditPrompt, setImageEditPrompt] = useState("");
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const promptUndoStackRef = useRef<Array<{
+    input: string;
+    selectedPromptAction: PromptAction | null;
+    selectedImageTemplatePrompt: string | null;
+    selectedWriteTemplatePrompt: string | null;
+    selectionStart: number;
+    selectionEnd: number;
+  }>>([]);
   const promptSelectionRef = useRef({ start: 0, end: 0 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isAttachmentMenuOpen, setIsAttachmentMenuOpen] = useState(false);
@@ -1407,6 +1432,7 @@ export default function ChatWindow() {
         setInput(previous.input);
         setSelectedPromptAction(previous.selectedPromptAction);
         setSelectedImageTemplatePrompt(previous.selectedImageTemplatePrompt);
+        setSelectedWriteTemplatePrompt(previous.selectedWriteTemplatePrompt);
         setPendingFile(previous.pendingFile);
       }
       return;
@@ -1421,6 +1447,7 @@ export default function ChatWindow() {
       input,
       selectedPromptAction,
       selectedImageTemplatePrompt,
+      selectedWriteTemplatePrompt,
       pendingFile,
     };
     const temporaryHistoryId = `incognito-${Date.now()}`;
@@ -1435,6 +1462,7 @@ export default function ChatWindow() {
     setInput("");
     setSelectedPromptAction(null);
     setSelectedImageTemplatePrompt(null);
+    setSelectedWriteTemplatePrompt(null);
     setPendingFile(null);
     setIsHistoryVisible(false);
     setIsSidebarOpen(false);
@@ -1928,9 +1956,11 @@ export default function ChatWindow() {
       isImageGenerationPrompt(submittedMessage);
     if (authReady && !hasSession && requestsImageGeneration) {
       setShowImageLoginPrompt(true);
+      promptUndoStackRef.current = [];
       setInput("");
       setSelectedPromptAction(null);
       setSelectedImageTemplatePrompt(null);
+      setSelectedWriteTemplatePrompt(null);
       return;
     }
     if (monthlyChatCount >= usageLimit && !getExplicitMemoryRequest(submittedMessage)) return;
@@ -1957,9 +1987,11 @@ export default function ChatWindow() {
     const updatedMessages = [...messages, userMessage];
 
     setMessages(updatedMessages);
+    promptUndoStackRef.current = [];
     setInput("");
     setSelectedPromptAction(null);
     setSelectedImageTemplatePrompt(null);
+    setSelectedWriteTemplatePrompt(null);
     if (requestHistoryId) {
       setHistoryLoading(requestHistoryId, true);
       updateHistoryMessages(
@@ -2673,6 +2705,9 @@ export default function ChatWindow() {
     }
     setInput(message.content);
     setSelectedPromptAction(message.promptAction ?? null);
+    setSelectedImageTemplatePrompt(null);
+    setSelectedWriteTemplatePrompt(null);
+    promptUndoStackRef.current = [];
     setPendingFile(message.file || null);
     window.setTimeout(() => document.querySelector<HTMLInputElement>("input[placeholder='Ask Grope anything...']")?.focus(), 0);
   }
@@ -2759,6 +2794,46 @@ export default function ChatWindow() {
     if (hasSelection) setIsFormattingToolbarExpanded(true);
   }
 
+  function recordPromptUndo() {
+    const selection = promptSelectionRef.current;
+    promptUndoStackRef.current.push({
+      input,
+      selectedPromptAction,
+      selectedImageTemplatePrompt,
+      selectedWriteTemplatePrompt,
+      selectionStart: selection.start,
+      selectionEnd: selection.end,
+    });
+  }
+
+  function updatePromptInput(nextInput: string) {
+    recordPromptUndo();
+    setInput(nextInput);
+  }
+
+  function undoPromptEdit() {
+    const previous = promptUndoStackRef.current.pop();
+    if (!previous) return;
+    setInput(previous.input);
+    setSelectedPromptAction(previous.selectedPromptAction);
+    setSelectedImageTemplatePrompt(previous.selectedImageTemplatePrompt);
+    setSelectedWriteTemplatePrompt(previous.selectedWriteTemplatePrompt);
+    promptSelectionRef.current = {
+      start: previous.selectionStart,
+      end: previous.selectionEnd,
+    };
+    setHasPromptSelection(previous.selectionStart < previous.selectionEnd);
+    requestAnimationFrame(() => {
+      const textarea = promptInputRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(
+        Math.min(previous.selectionStart, previous.input.length),
+        Math.min(previous.selectionEnd, previous.input.length),
+      );
+    });
+  }
+
   function replacePromptSelection(
     replacement: string,
     selectionStart: number,
@@ -2768,7 +2843,7 @@ export default function ChatWindow() {
     const { start, end } = promptSelectionRef.current;
     if (!textarea || start === end) return;
     const nextInput = `${input.slice(0, start)}${replacement}${input.slice(end)}`;
-    setInput(nextInput);
+    updatePromptInput(nextInput);
     promptSelectionRef.current = { start: selectionStart, end: selectionEnd };
     setHasPromptSelection(selectionStart < selectionEnd);
     requestAnimationFrame(() => {
@@ -2829,7 +2904,7 @@ export default function ChatWindow() {
   }
 
   return (
-    <div data-theme={theme} className="flex h-screen bg-neutral-900 text-white">
+    <div data-theme={theme} className="flex h-screen select-none bg-neutral-900 text-white">
       <aside className={`fixed inset-y-0 left-0 z-40 w-72 transform border-r border-neutral-800 bg-neutral-900 p-4 transition-[transform,box-shadow,border-color] duration-300 ease-out hover:border-sky-400/20 hover:shadow-[4px_0_24px_rgba(56,189,248,0.08)] active:scale-[0.995] md:static md:translate-x-0 ${isHistoryVisible ? 'md:block' : 'md:hidden'} ${isSidebarOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"}`} aria-hidden={!isSidebarOpen && true}>
         <div className="flex h-full flex-col">
           <div className="mb-4">
@@ -3006,7 +3081,7 @@ export default function ChatWindow() {
                   onChange={(event) => setHistorySearchQuery(event.target.value)}
                   placeholder="Search chats and messages"
                   aria-label="Search chat history"
-                  className="mb-3 w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-sky-400/60 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
+                  className="mb-3 w-full select-text rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:border-sky-400/60 focus:outline-none focus:ring-2 focus:ring-sky-400/20"
                 />
               )}
               <button
@@ -3293,7 +3368,7 @@ export default function ChatWindow() {
                         onChange={(event) => setIntegrationSearchQuery(event.target.value)}
                         placeholder="Search app integrations"
                         aria-label="Search app integrations"
-                        className="w-full rounded-lg border border-neutral-700 bg-neutral-950 py-2 pl-9 pr-3 text-sm text-white placeholder:text-neutral-500 focus:border-neutral-500 focus:outline-none focus:ring-2 focus:ring-neutral-500/20"
+                        className="w-full select-text rounded-lg border border-neutral-700 bg-neutral-950 py-2 pl-9 pr-3 text-sm text-white placeholder:text-neutral-500 focus:border-neutral-500 focus:outline-none focus:ring-2 focus:ring-neutral-500/20"
                       />
                     </label>
                     <button
@@ -3697,7 +3772,7 @@ export default function ChatWindow() {
                     : "text-sm leading-7"
                 } ${
                   message.role === "user" && message.promptAction ? "flex items-start gap-2" : ""
-                }`}>
+                } select-text`}>
                   {message.role === "user" && message.promptAction && (
                     <span className="mt-1 shrink-0 text-sky-200" aria-hidden="true">
                       {message.promptAction === "image" ? (
@@ -4069,7 +4144,7 @@ export default function ChatWindow() {
                             }}
                             placeholder="https://example.com"
                             aria-label="Link URL"
-                            className="h-8 w-full rounded-md border border-neutral-700 bg-neutral-950 px-2 text-xs text-white outline-none placeholder:text-neutral-500 focus:border-sky-400"
+                            className="h-8 w-full select-text rounded-md border border-neutral-700 bg-neutral-950 px-2 text-xs text-white outline-none placeholder:text-neutral-500 focus:border-sky-400"
                           />
                           {promptLinkError && <p className="mt-1 text-xs text-rose-300" role="alert">{promptLinkError}</p>}
                         </div>
@@ -4152,16 +4227,19 @@ export default function ChatWindow() {
                   <textarea
                     ref={promptInputRef}
                     rows={1}
-                    className="order-3 max-h-[45dvh] min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-sm leading-5 text-white outline-none placeholder:text-neutral-500 sm:max-h-[45vh] sm:min-h-11 sm:px-2 sm:py-3"
+                    className="order-3 max-h-[45dvh] min-h-10 min-w-0 flex-1 resize-none select-text overflow-y-auto bg-transparent px-1 py-2 text-sm leading-5 text-white outline-none placeholder:text-neutral-500 sm:max-h-[45vh] sm:min-h-11 sm:px-2 sm:py-3"
                     placeholder={selectedPromptAction ? "Complete your prompt..." : "Ask Grope anything..."}
                     value={input}
                     disabled={loading}
                     onChange={(event) => {
                       const nextInput = event.target.value;
-                      setInput(nextInput);
+                      updatePromptInput(nextInput);
                       resizePromptInput(event.currentTarget);
                       if (selectedImageTemplatePrompt && !nextInput.includes(selectedImageTemplatePrompt)) {
                         setSelectedImageTemplatePrompt(null);
+                      }
+                      if (selectedWriteTemplatePrompt && !nextInput.includes(selectedWriteTemplatePrompt)) {
+                        setSelectedWriteTemplatePrompt(null);
                       }
                       promptSelectionRef.current = {
                         start: event.currentTarget.selectionStart,
@@ -4173,6 +4251,11 @@ export default function ChatWindow() {
                     onMouseUp={(event) => rememberPromptSelection(event.currentTarget)}
                     onKeyUp={(event) => rememberPromptSelection(event.currentTarget)}
                     onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+                        e.preventDefault();
+                        undoPromptEdit();
+                        return;
+                      }
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
                         void sendMessage();
@@ -4208,7 +4291,7 @@ export default function ChatWindow() {
                   aria-pressed={thinkMode}
                   title="Think responses use two chats and provide more detailed, carefully considered answers"
                 >
-                  <BrainCircuit size={21} strokeWidth={1.8} aria-hidden="true" />
+                  <BrainCircuit size={21} strokeWidth={1.8} className="rotate-90" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -4236,8 +4319,10 @@ export default function ChatWindow() {
                     <button
                       type="button"
                       onClick={() => {
+                        recordPromptUndo();
                         setSelectedPromptAction(null);
                         setSelectedImageTemplatePrompt(null);
+                        setSelectedWriteTemplatePrompt(null);
                       }}
                       disabled={loading}
                       className="rounded px-1.5 py-1 text-xs text-neutral-400 transition hover:bg-neutral-800 hover:text-white disabled:opacity-50"
@@ -4261,8 +4346,9 @@ export default function ChatWindow() {
                               ? input.replace(selectedImageTemplatePrompt, "").trim()
                               : input.trim();
                             const nextInput = [basePrompt, template.prompt].filter(Boolean).join("\n\n");
-                            setInput(nextInput);
+                            updatePromptInput(nextInput);
                             setSelectedImageTemplatePrompt(template.prompt);
+                            promptSelectionRef.current = { start: nextInput.length, end: nextInput.length };
                             requestAnimationFrame(() => {
                               const textarea = promptInputRef.current;
                               textarea?.focus();
@@ -4288,6 +4374,42 @@ export default function ChatWindow() {
                     </div>
                   </section>
                 )}
+                {hasSession && selectedPromptAction === "write" && (
+                  <section aria-label="Writing prompt templates" className="mt-2 px-1">
+                    <p className="mb-1 px-2 text-xs font-medium text-neutral-400">Writing templates</p>
+                    <div className="grid grid-cols-1 gap-1">
+                      {WRITE_PROMPT_TEMPLATES.map((template) => (
+                        <button
+                          key={template.label}
+                          type="button"
+                          onClick={() => {
+                            const basePrompt = selectedWriteTemplatePrompt
+                              ? input.replace(selectedWriteTemplatePrompt, "").trim()
+                              : input.trim();
+                            const nextInput = [basePrompt, template.prompt].filter(Boolean).join("\n\n");
+                            updatePromptInput(nextInput);
+                            setSelectedWriteTemplatePrompt(template.prompt);
+                            promptSelectionRef.current = { start: nextInput.length, end: nextInput.length };
+                            requestAnimationFrame(() => {
+                              const textarea = promptInputRef.current;
+                              textarea?.focus();
+                              textarea?.setSelectionRange(nextInput.length, nextInput.length);
+                            });
+                          }}
+                          disabled={!hasSession || loading}
+                          aria-pressed={selectedWriteTemplatePrompt === template.prompt}
+                          className={`flex min-h-10 w-full items-center rounded-lg px-3 py-2 text-left text-sm text-neutral-200 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50 ${
+                            selectedWriteTemplatePrompt === template.prompt
+                              ? "bg-neutral-800 text-white"
+                              : "hover:bg-neutral-800"
+                          }`}
+                        >
+                          {template.label}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
                 {isMainAgentWelcome && messages.length > 0 && !selectedPromptAction && (
                   <section aria-label="Suggested actions" className="mt-1 grid grid-cols-1 gap-1 px-1 pt-1">
                     {PROMPT_SUGGESTIONS.filter((prompt) => hasSession || prompt.action !== "image").map((prompt) => (
@@ -4295,8 +4417,12 @@ export default function ChatWindow() {
                         key={prompt.label}
                         type="button"
                         onClick={() => {
+                          recordPromptUndo();
                           setSelectedPromptAction(prompt.action);
+                          setSelectedImageTemplatePrompt(null);
+                          setSelectedWriteTemplatePrompt(null);
                           setInput("");
+                          promptSelectionRef.current = { start: 0, end: 0 };
                           requestAnimationFrame(() => {
                             const textarea = promptInputRef.current;
                             textarea?.focus();
@@ -4384,7 +4510,7 @@ export default function ChatWindow() {
                   value={imageEditPrompt}
                   onChange={(event) => setImageEditPrompt(event.target.value)}
                   placeholder="What would you like to change?"
-                  className="h-12 min-w-0 flex-1 rounded-full border border-neutral-700 bg-neutral-950 px-5 text-sm text-white outline-none placeholder:text-neutral-500 focus:border-sky-400"
+                  className="h-12 min-w-0 flex-1 select-text rounded-full border border-neutral-700 bg-neutral-950 px-5 text-sm text-white outline-none placeholder:text-neutral-500 focus:border-sky-400"
                 />
                 <button
                   type="submit"
