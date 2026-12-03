@@ -1771,13 +1771,9 @@ export default function ChatWindow() {
   }
 
   async function sendMessage(messageText = input, imageEditReference?: Message) {
-    const promptLabel = PROMPT_SUGGESTIONS.find(
-      (suggestion) => suggestion.action === selectedPromptAction,
-    )?.label;
+    const requestPromptAction = selectedPromptAction;
     const trimmedMessage = messageText.trim();
-    const submittedMessage = promptLabel && !trimmedMessage.startsWith(promptLabel)
-      ? `${promptLabel}${trimmedMessage ? ` ${trimmedMessage}` : ""}`
-      : trimmedMessage;
+    const submittedMessage = trimmedMessage;
     if (!submittedMessage) return;
     if (monthlyChatCount >= usageLimit && !getExplicitMemoryRequest(submittedMessage)) return;
     const requestHistoryId = activeHistoryIdRef.current;
@@ -1796,7 +1792,7 @@ export default function ChatWindow() {
       role: "user",
       content: submittedMessage,
       createdAt: Date.now(),
-      ...(selectedPromptAction ? { promptAction: selectedPromptAction } : {}),
+      ...(requestPromptAction ? { promptAction: requestPromptAction } : {}),
       file: requestFile,
     };
 
@@ -1966,7 +1962,8 @@ export default function ChatWindow() {
         shouldCreateImageVariation ||
         (previousVisualDirection && isImageGenerationPrompt(userMessage.content)),
       );
-      const shouldGenerateImage = hasImageUpload
+      const shouldGenerateImage = requestPromptAction === "image" ||
+        (hasImageUpload
         ? explicitImageIntent ||
           isImageModificationPrompt(userMessage.content) ||
           (!imageIntentClassificationFailed && classifiedImageIntent)
@@ -1976,7 +1973,7 @@ export default function ChatWindow() {
             (!imageIntentClassificationFailed && classifiedImageIntent) ||
             ((useImageIntentHeuristic || imageIntentClassificationFailed) &&
               isImageGenerationPrompt(userMessage.content))
-          );
+          ));
       const shouldHandleOtherIntent = classifiedOtherIntent || (
         imageIntentClassificationFailed &&
         shouldGenerateImage &&
@@ -2790,7 +2787,7 @@ export default function ChatWindow() {
                     {visibleModeHistories.map((h) => (
                       <div
                         key={h.id}
-                        className={`group flex items-center gap-1 rounded-full border p-1 transition-[color,background-color,border-color,opacity] duration-200 ${
+                        className={`group flex items-center gap-1 rounded-xl border p-1 transition-[color,background-color,border-color,opacity] duration-200 ${
                           h.id === activeHistoryId
                             ? "border-neutral-700 bg-neutral-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
                             : `border-white/[0.06] bg-white/[0.025] hover:border-white/10 hover:bg-white/[0.05] ${
@@ -2804,9 +2801,9 @@ export default function ChatWindow() {
                           type="button"
                           onClick={() => loadHistory(h.id)}
                           aria-current={h.id === activeHistoryId ? "page" : undefined}
-                          className="min-w-0 flex-1 rounded-full px-3 py-1.5 text-left"
+                          className="min-w-0 flex-1 rounded-lg px-3 py-1.5 text-left"
                         >
-                          <span className={`flex min-w-0 items-center gap-1.5 truncate text-xs ${h.id === activeHistoryId ? "font-medium text-neutral-100" : "text-neutral-200 group-hover:text-white"}`}>
+                          <span className={`flex min-w-0 items-start gap-1.5 text-xs ${h.id === activeHistoryId ? "font-medium text-neutral-100" : "text-neutral-200 group-hover:text-white"}`}>
                             {loadingHistoryIds.has(h.id) && (
                               <span
                                 role="status"
@@ -2816,7 +2813,7 @@ export default function ChatWindow() {
                                 <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
                               </span>
                             )}
-                            <span className="truncate">{h.title}</span>
+                            <span className="min-w-0 flex-1 whitespace-normal break-words leading-4">{h.title}</span>
                           </span>
                         </button>
                         <button
@@ -3321,7 +3318,6 @@ export default function ChatWindow() {
           <div className={`mx-auto min-w-0 max-w-3xl space-y-4 ${isMainAgentWelcome ? "flex min-h-full flex-col justify-end" : ""} ${isThinking ? "pb-[70vh]" : ""}`}>
             {messages.map((message, index) => (
               shouldHideWelcomeGreeting && index === 0 ? null :
-              message.role === "user" && message.file ? null :
               <div
                 key={index}
                 className={message.role === "assistant"
@@ -3330,8 +3326,24 @@ export default function ChatWindow() {
                   } ${
                     index === latestAssistantMessageIndex ? "chat-assistant-enter" : ""
                   }`
-                  : "group mx-auto min-w-0 max-w-[85%] overflow-hidden rounded-[2rem] bg-blue-600 p-4 text-center [overflow-wrap:anywhere] shadow-md shadow-blue-950/30 transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none"}
+                  : "group mr-auto min-w-0 max-w-[85%] overflow-hidden rounded-[2rem] bg-blue-600 p-4 text-left [overflow-wrap:anywhere] shadow-md shadow-blue-950/30 transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none"}
               >
+                {message.role === "user" && message.file && (
+                  <div className="mb-3">
+                    {message.file.type.startsWith("image/") ? (
+                      <img
+                        src={message.file.dataUrl}
+                        alt={message.file.name || "Attached image"}
+                        className="max-h-64 max-w-full rounded-lg object-contain"
+                      />
+                    ) : (
+                      <span className="inline-flex max-w-full items-center gap-2 rounded-lg bg-blue-700/70 px-3 py-2 text-xs text-blue-100">
+                        <Paperclip size={14} aria-hidden="true" />
+                        <span className="truncate">{message.file.name}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
                 {(message.imageUrl || message.imageSearchResults?.length) && (
                   <div className="mb-3">
                     {message.imageUrl && (
@@ -3409,7 +3421,7 @@ export default function ChatWindow() {
                 )}
                 <div className={`min-w-0 max-w-full [overflow-wrap:anywhere] ${
                   message.role === "assistant" && isMainAgentWelcome
-                    ? "text-3xl font-semibold leading-tight tracking-tight sm:text-4xl"
+                    ? "font-sans text-3xl font-semibold leading-tight tracking-[-0.04em] sm:text-4xl"
                     : "text-sm leading-7"
                 } ${
                   message.role === "user" && message.promptAction ? "flex items-start gap-2" : ""
@@ -3606,7 +3618,7 @@ export default function ChatWindow() {
 
         <div className="sticky bottom-0 z-20 px-2 py-1.5 sm:bottom-3 sm:px-6 sm:py-3">
           <div className="mx-auto w-full min-w-0 max-w-3xl">
-            <div className="rounded-2xl border border-neutral-700/80 bg-neutral-900/95 p-1.5 shadow-[0_16px_48px_rgba(0,0,0,0.45)] backdrop-blur-2xl transition-colors focus-within:border-neutral-500 sm:rounded-[2rem] sm:p-2">
+            <div className="rounded-2xl bg-neutral-900/95 p-1.5 shadow-[0_16px_48px_rgba(0,0,0,0.45)] backdrop-blur-2xl sm:rounded-[2rem] sm:p-2">
                 {pendingFile && (
                   <div className="mb-1 flex min-w-0 items-center gap-2 px-3 pt-1 text-xs text-neutral-300">
                     <Paperclip size={14} aria-hidden="true" />
