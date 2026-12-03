@@ -909,6 +909,7 @@ export default function ChatWindow() {
   const [histories, setHistories] = useState<HistoryItem[]>([]);
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
   const activeHistoryIdRef = useRef<string | null>(null);
+  const [unreadHistoryIds, setUnreadHistoryIds] = useState<Set<string>>(() => new Set());
   const incognitoReturnRef = useRef<{
     historyId: string | null;
     activeAgent: AgentMode;
@@ -1049,11 +1050,35 @@ export default function ChatWindow() {
   function selectHistory(historyId: string | null) {
     activeHistoryIdRef.current = historyId;
     setActiveHistoryId(historyId);
+    if (historyId) {
+      setUnreadHistoryIds((current) => {
+        if (!current.has(historyId)) return current;
+        const next = new Set(current);
+        next.delete(historyId);
+        return next;
+      });
+    }
   }
 
   useEffect(() => {
     activeHistoryIdRef.current = activeHistoryId;
   }, [activeHistoryId]);
+
+  useEffect(() => {
+    const clearActiveHistoryUnread = () => {
+      const historyId = activeHistoryIdRef.current;
+      if (document.visibilityState !== "visible" || !historyId) return;
+      setUnreadHistoryIds((current) => {
+        if (!current.has(historyId)) return current;
+        const next = new Set(current);
+        next.delete(historyId);
+        return next;
+      });
+    };
+
+    document.addEventListener("visibilitychange", clearActiveHistoryUnread);
+    return () => document.removeEventListener("visibilitychange", clearActiveHistoryUnread);
+  }, []);
 
   useEffect(() => {
     const historyId = autoScrollToThinkingHistoryRef.current;
@@ -1975,6 +2000,10 @@ export default function ChatWindow() {
     setResearchSitesByHistory((previous) => ({ ...previous, [requestHistoryId]: [] }));
     const requestFile = imageEditReference ? null : hasSession ? pendingFile : null;
     autoScrollToThinkingHistoryRef.current = requestHistoryId;
+    const markUnreadIfInactive = () => {
+      if (document.visibilityState === "visible" && activeHistoryIdRef.current === requestHistoryId) return;
+      setUnreadHistoryIds((current) => new Set(current).add(requestHistoryId));
+    };
 
     const userMessage: Message = {
       role: "user",
@@ -2215,6 +2244,7 @@ export default function ChatWindow() {
           const nextMessages = [...updatedMessages, generatedImageAssistantMessage];
           if (activeHistoryIdRef.current === requestHistoryId) setMessages(nextMessages);
           updateHistoryMessages(requestHistoryId, nextMessages, { agent: requestAgent });
+          markUnreadIfInactive();
           return;
         }
       }
@@ -2257,6 +2287,7 @@ export default function ChatWindow() {
           const nextMessages = [...updatedMessages, generatedImageAssistantMessage];
           if (activeHistoryIdRef.current === requestHistoryId) setMessages(nextMessages);
           updateHistoryMessages(requestHistoryId, nextMessages, { agent: requestAgent });
+          markUnreadIfInactive();
           return;
         }
         data = await requestChatResponse(updatedMessages, true, false);
@@ -2308,6 +2339,7 @@ export default function ChatWindow() {
         updateHistoryMessages(requestHistoryId, nextMessages, {
           agent: "teller",
         });
+        markUnreadIfInactive();
       } else {
         const nextMessages: Message[] = [
           ...updatedMessages,
@@ -2323,6 +2355,7 @@ export default function ChatWindow() {
         ];
         if (activeHistoryIdRef.current === requestHistoryId) setMessages(nextMessages);
         updateHistoryMessages(requestHistoryId, nextMessages, { agent: requestAgent });
+        markUnreadIfInactive();
       }
     } catch (err) {
       if (requestController.signal.aborted) {
@@ -3131,6 +3164,14 @@ export default function ChatWindow() {
                               </span>
                             )}
                             <span className="min-w-0 flex-1 whitespace-normal break-words leading-4">{h.title}</span>
+                            {unreadHistoryIds.has(h.id) && (
+                              <span
+                                role="img"
+                                aria-label="Unread AI response"
+                                title="Unread AI response"
+                                className="mt-1 h-2 w-2 shrink-0 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.65)]"
+                              />
+                            )}
                           </span>
                         </button>
                         <button
@@ -3673,7 +3714,11 @@ export default function ChatWindow() {
                   } ${
                     index === latestAssistantMessageIndex ? "chat-assistant-enter" : ""
                   }`
-                  : "group ml-auto w-fit min-w-0 max-w-[85%] self-end overflow-hidden rounded-[2rem] bg-blue-600 p-4 text-left [overflow-wrap:anywhere] shadow-md shadow-blue-950/30 transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none"}
+                  : `group ml-auto w-fit min-w-0 max-w-[85%] self-end overflow-hidden rounded-[2rem] p-4 text-left [overflow-wrap:anywhere] shadow-md transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none ${
+                    message.promptAction
+                      ? "bg-neutral-800 shadow-black/30"
+                      : "bg-blue-600 shadow-blue-950/30"
+                  }`}
               >
                 {message.role === "user" && message.file && (
                   <div className="mb-3">
