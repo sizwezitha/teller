@@ -44,10 +44,16 @@ import { formatTextForSpeech, splitTextForSpeech } from "@/lib/voice-format";
 type PromptAction = "image" | "write" | "search";
 
 const PROMPT_SUGGESTIONS = [
-  { action: "image", label: "Create an image or sticker", icon: ImagePlus },
+  { action: "image", label: "Create or edit image", icon: ImagePlus },
   { action: "write", label: "Write or edit", icon: PenLine },
   { action: "search", label: "Search the web", icon: Search },
 ] satisfies Array<{ action: PromptAction; label: string; icon: typeof ImagePlus }>;
+
+const PROMPT_ACTION_ICON_COLORS: Record<PromptAction, string> = {
+  image: "text-fuchsia-300",
+  write: "text-amber-300",
+  search: "text-emerald-300",
+};
 
 type Message = {
   role: "user" | "assistant";
@@ -1765,8 +1771,15 @@ export default function ChatWindow() {
   }
 
   async function sendMessage(messageText = input, imageEditReference?: Message) {
-    if (!messageText.trim()) return;
-    if (monthlyChatCount >= usageLimit && !getExplicitMemoryRequest(messageText)) return;
+    const promptLabel = PROMPT_SUGGESTIONS.find(
+      (suggestion) => suggestion.action === selectedPromptAction,
+    )?.label;
+    const trimmedMessage = messageText.trim();
+    const submittedMessage = promptLabel && !trimmedMessage.startsWith(promptLabel)
+      ? `${promptLabel}${trimmedMessage ? ` ${trimmedMessage}` : ""}`
+      : trimmedMessage;
+    if (!submittedMessage) return;
+    if (monthlyChatCount >= usageLimit && !getExplicitMemoryRequest(submittedMessage)) return;
     const requestHistoryId = activeHistoryIdRef.current;
     if (!requestHistoryId) return;
     if (requestHistoryId && loadingHistoryIdsRef.current.has(requestHistoryId)) return;
@@ -1781,7 +1794,7 @@ export default function ChatWindow() {
 
     const userMessage: Message = {
       role: "user",
-      content: messageText.trim(),
+      content: submittedMessage,
       createdAt: Date.now(),
       ...(selectedPromptAction ? { promptAction: selectedPromptAction } : {}),
       file: requestFile,
@@ -2569,6 +2582,12 @@ export default function ChatWindow() {
   );
   const isMainAgentWelcome = activeAgent === "teller" &&
     messages.every((message) => message.role !== "user");
+  const shouldHideWelcomeGreeting = messages.some((message) => message.role === "user") &&
+    messages[0]?.role === "assistant" &&
+    messages[0].content === getTellerGreeting();
+  const selectedPrompt = PROMPT_SUGGESTIONS.find(
+    (prompt) => prompt.action === selectedPromptAction,
+  );
 
   return (
     <div data-theme={theme} className="flex h-screen bg-neutral-900 text-white">
@@ -3299,8 +3318,9 @@ export default function ChatWindow() {
         ) : (
           <>
         <div ref={messagesScrollRef} className="min-h-0 flex-1 overflow-y-auto p-4 modern-scroll">
-          <div className={`mx-auto min-w-0 max-w-3xl space-y-4 ${isThinking ? "pb-[70vh]" : ""}`}>
+          <div className={`mx-auto min-w-0 max-w-3xl space-y-4 ${isMainAgentWelcome ? "flex min-h-full flex-col justify-end" : ""} ${isThinking ? "pb-[70vh]" : ""}`}>
             {messages.map((message, index) => (
+              shouldHideWelcomeGreeting && index === 0 ? null :
               message.role === "user" && message.file ? null :
               <div
                 key={index}
@@ -3387,7 +3407,11 @@ export default function ChatWindow() {
                     ) : null}
                   </div>
                 )}
-                <div className={`min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] ${
+                <div className={`min-w-0 max-w-full [overflow-wrap:anywhere] ${
+                  message.role === "assistant" && isMainAgentWelcome
+                    ? "text-3xl font-semibold leading-tight tracking-tight sm:text-4xl"
+                    : "text-sm leading-7"
+                } ${
                   message.role === "user" && message.promptAction ? "flex items-start gap-2" : ""
                 }`}>
                   {message.role === "user" && message.promptAction && (
@@ -3446,6 +3470,7 @@ export default function ChatWindow() {
                       {voiceReplyPlayback.segment}
                     </p>
                   )}
+                {!(message.role === "assistant" && isMainAgentWelcome) && (
                 <div className="mt-3 flex gap-2 pt-2 opacity-70">
                   {message.role === "assistant" ? (
                     <>
@@ -3514,6 +3539,7 @@ export default function ChatWindow() {
                     </div>
                   )}
                 </div>
+                )}
                 {voiceReplyError?.index === index &&
                   voiceReplyError.historyId === activeHistoryId &&
                   voiceReplyError.content === getVoiceContent(message) && (
@@ -3535,38 +3561,6 @@ export default function ChatWindow() {
                 )}
               </div>
             ))}
-
-            {isMainAgentWelcome && messages.length > 0 && !selectedPromptAction && (
-              <section aria-label="Suggested actions" className="px-1.5 py-4">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  {PROMPT_SUGGESTIONS.map((prompt) => (
-                    <button
-                      key={prompt.label}
-                      type="button"
-                      onClick={() => {
-                        const existingPrompt = input.trim();
-                        const promptBody = existingPrompt.startsWith(prompt.label)
-                          ? existingPrompt.slice(prompt.label.length).trimStart()
-                          : existingPrompt;
-                        const nextPrompt = `${prompt.label}${promptBody ? ` ${promptBody}` : " "}`;
-                        setSelectedPromptAction(prompt.action);
-                        setInput(nextPrompt);
-                        requestAnimationFrame(() => {
-                          const textarea = promptInputRef.current;
-                          textarea?.focus();
-                          textarea?.setSelectionRange(nextPrompt.length, nextPrompt.length);
-                        });
-                      }}
-                      disabled={loading}
-                      className="flex min-h-11 items-center gap-2 rounded-xl border border-neutral-700 bg-neutral-900/70 px-3 py-2 text-left text-sm leading-5 text-neutral-200 transition hover:border-sky-400/50 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <prompt.icon size={16} className="shrink-0 text-neutral-400" aria-hidden="true" />
-                      <span>{prompt.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </section>
-            )}
 
             {loading && (
               <div
@@ -3667,18 +3661,6 @@ export default function ChatWindow() {
                   )}
                 </div>
 
-                {selectedPromptAction && !isRecording && !isTranscribing && (
-                  <span className="order-2 flex h-10 w-6 shrink-0 items-center justify-center self-center text-sky-300 sm:h-11" aria-hidden="true">
-                    {selectedPromptAction === "image" ? (
-                      <ImagePlus size={16} />
-                    ) : selectedPromptAction === "write" ? (
-                      <PenLine size={16} />
-                    ) : (
-                      <Search size={16} />
-                    )}
-                  </span>
-                )}
-
                 {isRecording || isTranscribing ? (
                   <div
                     className="order-3 flex h-10 min-w-0 flex-1 items-center gap-2 px-1 text-sm text-neutral-300 sm:h-11 sm:gap-3 sm:px-2"
@@ -3708,19 +3690,10 @@ export default function ChatWindow() {
                     ref={promptInputRef}
                     rows={1}
                     className="order-3 max-h-[30dvh] min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1 py-2 text-sm leading-5 text-white outline-none placeholder:text-neutral-500 sm:max-h-[45vh] sm:min-h-11 sm:px-2 sm:py-3"
-                    placeholder="Ask Grope anything..."
+                    placeholder={selectedPromptAction ? "Complete your prompt..." : "Ask Grope anything..."}
                     value={input}
                     disabled={loading}
-                    onChange={(e) => {
-                      const nextPrompt = e.target.value;
-                      setInput(nextPrompt);
-                      const selectedLabel = PROMPT_SUGGESTIONS.find(
-                        (suggestion) => suggestion.action === selectedPromptAction,
-                      )?.label;
-                      if (selectedLabel && !nextPrompt.startsWith(selectedLabel)) {
-                        setSelectedPromptAction(null);
-                      }
-                    }}
+                    onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
@@ -3772,6 +3745,56 @@ export default function ChatWindow() {
                     : <ArrowUp size={21} strokeWidth={2.5} aria-hidden="true" />}
                 </button>
                 </div>
+                {selectedPrompt && (
+                  <div className="mb-1 flex items-center gap-2 px-3 pt-1">
+                    <span className="inline-flex items-center gap-2 rounded-full border border-sky-400/30 bg-sky-400/10 px-3 py-1 text-xs font-medium text-sky-200">
+                      <selectedPrompt.icon
+                        size={14}
+                        className={PROMPT_ACTION_ICON_COLORS[selectedPrompt.action]}
+                        aria-hidden="true"
+                      />
+                      {selectedPrompt.label}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPromptAction(null)}
+                      disabled={loading}
+                      className="rounded px-1.5 py-1 text-xs text-neutral-400 transition hover:bg-neutral-800 hover:text-white disabled:opacity-50"
+                      aria-label="Remove prompt label"
+                      title="Remove prompt label"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
+                {isMainAgentWelcome && hasSession && messages.length > 0 && !selectedPromptAction && (
+                  <section aria-label="Suggested actions" className="mt-1 grid grid-cols-1 gap-1 px-1 pt-1">
+                    {PROMPT_SUGGESTIONS.map((prompt) => (
+                      <button
+                        key={prompt.label}
+                        type="button"
+                        onClick={() => {
+                          setSelectedPromptAction(prompt.action);
+                          setInput("");
+                          requestAnimationFrame(() => {
+                            const textarea = promptInputRef.current;
+                            textarea?.focus();
+                            textarea?.setSelectionRange(0, 0);
+                          });
+                        }}
+                        disabled={loading}
+                        className="flex min-h-10 w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-sm leading-5 text-neutral-200 transition hover:bg-neutral-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <prompt.icon
+                          size={17}
+                          className={`shrink-0 ${PROMPT_ACTION_ICON_COLORS[prompt.action]}`}
+                          aria-hidden="true"
+                        />
+                        <span>{prompt.label}</span>
+                      </button>
+                    ))}
+                  </section>
+                )}
                 {speechError && <p className="px-3 pt-2 text-xs text-rose-300" role="alert">{speechError}</p>}
             </div>
             <p className="px-3 pt-2 text-center text-xs text-neutral-500">
