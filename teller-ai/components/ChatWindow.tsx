@@ -53,7 +53,6 @@ import { formatTextForSpeech, splitTextForSpeech } from "@/lib/voice-format";
 import {
   analyzeChatAnomalies,
   isChatAnomaly,
-  isTitleAnomaly,
   type ChatAnomaly,
 } from "@/lib/anomaly-intent";
 
@@ -1002,6 +1001,11 @@ function NeutronStarLoader() {
 
 export default function ChatWindow() {
   const { user, isAuthenticated, isLoading: isAuthLoading, loginWithRedirect, logout, getAccessTokenSilently } = useAppAuth();
+  const isDeveloperAccount = Boolean(
+    isAuthenticated &&
+    user?.email_verified &&
+    user.email?.trim().toLowerCase() === "zithaworkflow@gmail.com",
+  );
   const [messages, setMessages] = useState<Message[]>([
     {
       role: "assistant",
@@ -1016,6 +1020,65 @@ export default function ChatWindow() {
   const [histories, setHistories] = useState<HistoryItem[]>([]);
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
   const activeHistoryIdRef = useRef<string | null>(null);
+  const anomalyReviewSignaturesRef = useRef(new Map<string, string>());
+  const [modelAnomaliesByHistory, setModelAnomaliesByHistory] = useState<Record<string, ChatAnomaly[]>>({});
+  const [isAnomalyAuditRunning, setIsAnomalyAuditRunning] = useState(false);
+  const [anomalyAuditMessage, setAnomalyAuditMessage] = useState("");
+  const historyAnomalies = useMemo(
+    () => isDeveloperAccount
+      ? Object.fromEntries(
+          histories.flatMap((history) => {
+            const anomalies = [
+              ...analyzeChatAnomalies(history),
+              ...(modelAnomaliesByHistory[history.id] || []),
+            ].filter((anomaly, index, all) => (
+              all.findIndex((other) => other.code === anomaly.code && other.detail === anomaly.detail) === index
+            ));
+            return anomalies.length > 0 ? [[history.id, anomalies]] : [];
+          }),
+        )
+      : {},
+    [histories, isDeveloperAccount, modelAnomaliesByHistory],
+  );
+  const requestModelAnomalyReview = useCallback(async (history: HistoryItem) => {
+    const signature = JSON.stringify([
+      history.title,
+      history.messages.map((message) => [
+        message.role,
+        message.content,
+        message.file?.name,
+        message.pendingAction?.actions.map((action) => action.toolSlug),
+      ]),
+    ]);
+    if (anomalyReviewSignaturesRef.current.get(history.id) === signature) {
+      return modelAnomaliesByHistory[history.id] || [];
+    }
+    anomalyReviewSignaturesRef.current.set(history.id, signature);
+    const token = await getAccessTokenSilently();
+    const response = await fetch("/api/anomaly", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        historyId: history.id,
+        title: history.title,
+        localFindings: analyzeChatAnomalies(history),
+        messages: history.messages.map((message) => ({
+          role: message.role,
+          content: message.content,
+          toolNames: message.pendingAction?.actions.map((action) => action.toolSlug) || [],
+        })),
+      }),
+    });
+    if (!response.ok) throw new Error(`Anomaly model request failed (HTTP ${response.status}).`);
+    const data = await response.json() as { findings?: unknown };
+    if (!Array.isArray(data.findings)) throw new Error("Anomaly model returned an invalid findings list.");
+    const findings = data.findings.filter(isChatAnomaly);
+    setModelAnomaliesByHistory((previous) => ({ ...previous, [history.id]: findings }));
+    return findings;
+  }, [getAccessTokenSilently, modelAnomaliesByHistory]);
   const [unreadHistoryIds, setUnreadHistoryIds] = useState<Set<string>>(() => new Set());
   const incognitoReturnRef = useRef<{
     historyId: string | null;
@@ -1034,71 +1097,6 @@ export default function ChatWindow() {
   const [activeMapQuery, setActiveMapQuery] = useState("");
   const historyHydratedRef = useRef(false);
   const agentQueryHandledRef = useRef(false);
-  const autoTitleFixAttemptedRef = useRef(new Set<string>());
-  const anomalyReviewSignaturesRef = useRef(new Map<string, string>());
-  const [modelAnomaliesByHistory, setModelAnomaliesByHistory] = useState<
-    Record<string, ChatAnomaly[]>
-  >({});
-  const [isAnomalyAuditRunning, setIsAnomalyAuditRunning] = useState(false);
-  const historyAnomalies = useMemo(
-    () => Object.fromEntries(
-      histories.flatMap((history) => {
-        const anomalies = [
-          ...analyzeChatAnomalies(history),
-          ...(modelAnomaliesByHistory[history.id] || []),
-        ].filter((anomaly, index, all) => (
-          all.findIndex((other) => other.code === anomaly.code && other.detail === anomaly.detail) === index
-        ));
-        return anomalies.length > 0 ? [[history.id, anomalies]] : [];
-      }),
-    ),
-    [histories, modelAnomaliesByHistory],
-  );
-  const [anomalyAuditMessage, setAnomalyAuditMessage] = useState("");
-  const requestModelAnomalyReview = useCallback(async (history: HistoryItem) => {
-    const signature = JSON.stringify([
-      history.title,
-      history.messages.map((message) => [
-        message.role,
-        message.content,
-        message.file?.name,
-        message.pendingAction?.actions.map((action) => action.toolSlug),
-      ]),
-    ]);
-    anomalyReviewSignaturesRef.current.set(history.id, signature);
-    const token = isAuthenticated ? await getAccessTokenSilently() : null;
-    const localFindings = analyzeChatAnomalies(history);
-    const response = await fetch("/api/anomaly", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        historyId: history.id,
-        title: history.title,
-        localFindings,
-        messages: history.messages.map((message) => ({
-          role: message.role,
-          content: message.content,
-          toolNames: message.pendingAction?.actions.map((action) => action.toolSlug) || [],
-        })),
-      }),
-    });
-    if (!response.ok) {
-      throw new Error(`Anomaly model request failed (HTTP ${response.status}).`);
-    }
-    const data = await response.json() as { findings?: unknown };
-    if (!Array.isArray(data.findings)) {
-      throw new Error("Anomaly model returned an invalid findings list.");
-    }
-    const findings = data.findings.filter(isChatAnomaly);
-    setModelAnomaliesByHistory((previous) => ({
-      ...previous,
-      [history.id]: findings,
-    }));
-    return findings;
-  }, [getAccessTokenSilently, isAuthenticated]);
 
   const [input, setInput] = useState("");
   const [selectedPromptAction, setSelectedPromptAction] = useState<PromptAction | null>(null);
@@ -1754,48 +1752,26 @@ export default function ChatWindow() {
   }
 
   async function auditSavedHistory() {
-    if (isAnomalyAuditRunning) return;
+    if (!isDeveloperAccount || isAnomalyAuditRunning) return;
     setIsAnomalyAuditRunning(true);
-    setAnomalyAuditMessage(`Reviewing ${histories.length} saved chats with the classifier model...`);
-    const modelFindingsById: Record<string, ChatAnomaly[]> = {};
+    setAnomalyAuditMessage(`Reviewing ${histories.length} saved chats...`);
+    let findingsCount = 0;
     let failedReviews = 0;
     try {
       for (const history of histories) {
         if (!history.messages.some((message) => message.role === "user" && message.content.trim())) continue;
         try {
-          modelFindingsById[history.id] = await requestModelAnomalyReview(history);
+          const findings = await requestModelAnomalyReview(history);
+          if (findings.length > 0) findingsCount += 1;
         } catch (error) {
           failedReviews += 1;
           console.error(`Could not audit chat ${history.id}:`, error);
         }
       }
-
-      const findings = histories.flatMap((history) => {
-        const anomalies = [
-          ...analyzeChatAnomalies(history),
-          ...(modelFindingsById[history.id] || modelAnomaliesByHistory[history.id] || []),
-        ].filter((anomaly, index, all) => (
-          all.findIndex((other) => other.code === anomaly.code && other.detail === anomaly.detail) === index
-        ));
-        return anomalies.length > 0 ? [{ history, anomalies }] : [];
-      });
-      const titleFixes = findings.filter(({ history, anomalies }) => (
-        anomalies.some(isTitleAnomaly) &&
-        !autoTitleFixAttemptedRef.current.has(history.id)
-      ));
       setAnomalyAuditMessage(
-        `Checked ${histories.length} saved chats; found ${findings.length} with anomalies.` +
-        (titleFixes.length > 0
-          ? ` Automatically repairing ${titleFixes.length} title${titleFixes.length === 1 ? "" : "s"}.`
-          : "") +
-        (failedReviews > 0
-          ? ` Model review failed for ${failedReviews} chat${failedReviews === 1 ? "" : "s"}.`
-          : ""),
+        `Checked ${histories.length} saved chats; found ${findingsCount} with warnings.` +
+        (failedReviews > 0 ? ` ${failedReviews} review${failedReviews === 1 ? "" : "s"} failed.` : ""),
       );
-      for (const { history } of titleFixes) {
-        autoTitleFixAttemptedRef.current.add(history.id);
-        void generateConversationTitle(history.id, history.messages, history.title, true);
-      }
     } finally {
       setIsAnomalyAuditRunning(false);
     }
@@ -2119,51 +2095,6 @@ export default function ChatWindow() {
     }
   }
 
-  useEffect(() => {
-    if (!historyHydratedRef.current || isIncognito) return;
-    for (const history of histories) {
-      const anomalies = [
-        ...analyzeChatAnomalies(history),
-        ...(modelAnomaliesByHistory[history.id] || []),
-      ];
-      if (
-        anomalies.some(isTitleAnomaly) &&
-        history.messages.some((message) => message.role === "user" && message.content.trim()) &&
-        !autoTitleFixAttemptedRef.current.has(history.id)
-      ) {
-        autoTitleFixAttemptedRef.current.add(history.id);
-        void generateConversationTitle(history.id, history.messages, history.title, true);
-      }
-    }
-  // The helper is intentionally not memoized; this effect runs only when history changes.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [histories, isIncognito, modelAnomaliesByHistory]);
-
-  useEffect(() => {
-    if (!historyHydratedRef.current || isIncognito || loading || !activeHistoryId) return;
-    const history = histories.find((item) => item.id === activeHistoryId);
-    if (!history || !history.messages.some((message) => message.role === "user" && message.content.trim())) return;
-    const signature = JSON.stringify([
-      history.title,
-      history.messages.map((message) => [
-        message.role,
-        message.content,
-        message.file?.name,
-        message.pendingAction?.actions.map((action) => action.toolSlug),
-      ]),
-    ]);
-    if (anomalyReviewSignaturesRef.current.get(history.id) === signature) return;
-    void requestModelAnomalyReview(history).catch((error) => {
-      console.error(`Could not audit chat ${history.id}:`, error);
-    });
-  }, [
-    activeHistoryId,
-    histories,
-    isIncognito,
-    loading,
-    requestModelAnomalyReview,
-  ]);
-
   function updateHistoryMessages(
     historyId: string | null,
     nextMessages: Message[],
@@ -2267,7 +2198,7 @@ export default function ChatWindow() {
       isExplicitImageGenerationRequest(submittedMessage) ||
       isImageModificationPrompt(submittedMessage) ||
       isImageGenerationPrompt(submittedMessage);
-    if (authReady && !hasSession && requestsImageGeneration) {
+    if (authReady && !hasSession && activeAgent === "teller" && requestsImageGeneration) {
       setShowImageLoginPrompt(true);
       promptUndoStackRef.current = [];
       setInput("");
@@ -3236,13 +3167,25 @@ export default function ChatWindow() {
                 priority
                 className="h-10 w-10 rounded-full object-cover drop-shadow-[0_0_16px_rgba(59,130,246,0.3)]"
               />
-              <div className="flex">
-                <button className="flex h-9 w-9 items-center justify-center rounded-md bg-neutral-800 text-neutral-300 transition hover:bg-neutral-700 hover:text-white md:hidden" onClick={() => setIsSidebarOpen(false)} aria-label="Close sidebar" title="Close sidebar">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  className="flex h-9 w-9 items-center justify-center rounded-md text-neutral-400 transition hover:bg-neutral-800 hover:text-white"
+                  onClick={() => {
+                    setIsHistorySearchOpen((open) => !open);
+                    setHistorySearchQuery("");
+                  }}
+                  aria-label={isHistorySearchOpen ? "Close chat history search" : "Search chat history"}
+                  title={isHistorySearchOpen ? "Close search" : "Search chats"}
+                >
+                  <Search size={15} aria-hidden="true" />
+                </button>
+                <button className="flex h-9 w-9 items-center justify-center rounded-md text-neutral-300 transition hover:bg-neutral-800 hover:text-white md:hidden" onClick={() => setIsSidebarOpen(false)} aria-label="Close sidebar" title="Close sidebar">
                   <PanelLeftClose size={18} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
-                  className="hidden h-9 w-9 items-center justify-center rounded-md bg-neutral-800 text-neutral-300 transition hover:bg-neutral-700 hover:text-white md:inline-flex"
+                  className="hidden h-9 w-9 items-center justify-center rounded-md text-neutral-300 transition hover:bg-neutral-800 hover:text-white md:inline-flex"
                   onClick={() => setIsHistoryVisible(false)}
                   aria-label="Hide chat history"
                   title="Hide chat history"
@@ -3360,8 +3303,8 @@ export default function ChatWindow() {
 
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto space-y-5 text-sm text-neutral-400 modern-scroll">
-            <section aria-labelledby="chat-history-heading">
+          <div className="min-h-0 flex-1 overflow-hidden space-y-5 text-sm text-neutral-400">
+            <section aria-labelledby="chat-history-heading" className="flex h-full flex-col">
               {activeAgent !== "teller" && (
                 <div className="mb-3 flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.025] px-3 py-2">
                   <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-sky-500/10 text-sky-300">
@@ -3375,24 +3318,6 @@ export default function ChatWindow() {
               )}
               <div className="mb-2 flex items-center justify-between px-1">
                 <h2 id="chat-history-heading" className="text-[10px] font-semibold uppercase tracking-[0.16em] text-neutral-500">Chat history</h2>
-                <button
-                  type="button"
-                  aria-label={isHistorySearchOpen ? "Close chat history search" : "Search chat history"}
-                  aria-expanded={isHistorySearchOpen}
-                  aria-controls="chat-history-search"
-                  title={isHistorySearchOpen ? "Close search" : "Search chats"}
-                  onClick={() => {
-                    if (isHistorySearchOpen) {
-                      setIsHistorySearchOpen(false);
-                      setHistorySearchQuery("");
-                    } else {
-                      setIsHistorySearchOpen(true);
-                    }
-                  }}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-400 transition duration-200 hover:scale-110 hover:bg-neutral-800 hover:text-white active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
-                >
-                  <Search size={15} aria-hidden="true" />
-                </button>
               </div>
               {isHistorySearchOpen && (
                 <input
@@ -3412,13 +3337,13 @@ export default function ChatWindow() {
               >
                 New Chat
               </button>
-              {histories.length > 0 && (
+              {isDeveloperAccount && histories.length > 0 && (
                 <div className="mb-3">
                   <button
                     type="button"
-                    onClick={auditSavedHistory}
+                    onClick={() => void auditSavedHistory()}
                     disabled={isAnomalyAuditRunning}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-xs font-medium text-amber-100 transition hover:bg-amber-400/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 disabled:cursor-wait disabled:opacity-60"
+                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-xs font-medium text-amber-100 transition hover:bg-amber-400/10 disabled:cursor-wait disabled:opacity-60"
                   >
                     {isAnomalyAuditRunning
                       ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
@@ -3432,6 +3357,7 @@ export default function ChatWindow() {
                   )}
                 </div>
               )}
+              <div className="min-h-0 flex-1 overflow-y-auto pr-1 modern-scroll">
               {hasSession && (
                 <>
                   {visibleModeHistories.length === 0 && (
@@ -3472,14 +3398,14 @@ export default function ChatWindow() {
                               </span>
                             )}
                             <span className="min-w-0 flex-1 whitespace-normal break-words leading-4">{h.title}</span>
-                            {historyAnomalies[h.id]?.length ? (
+                            {isDeveloperAccount && historyAnomalies[h.id]?.length ? (
                               <span
                                 title={historyAnomalies[h.id]?.map((anomaly) => anomaly.detail).join(" ") || ""}
                                 className="mt-0.5 shrink-0 text-amber-300"
                               >
                                 <AlertTriangle
                                   size={13}
-                                  aria-label={`${historyAnomalies[h.id]?.length ?? 0} chat anomaly findings`}
+                                  aria-label={`${historyAnomalies[h.id]?.length ?? 0} chat warning findings`}
                                 />
                               </span>
                             ) : null}
@@ -3507,6 +3433,7 @@ export default function ChatWindow() {
                   </div>
                 </>
               )}
+              </div>
             </section>
 
           </div>
@@ -3532,7 +3459,7 @@ export default function ChatWindow() {
                 {isProfileOpen && (
                   <div className="mt-2 space-y-2 text-sm">
                     <button type="button" onClick={openUserPanel} className="w-full rounded px-3 py-2 text-left hover:bg-neutral-800">Account Settings</button>
-                    <button type="button" onClick={() => loginWithRedirect()} className="w-full rounded px-3 py-2 text-left hover:bg-neutral-800">Switch account</button>
+                    <button type="button" onClick={() => loginWithRedirect({ appState: { returnTo: "/chat" } })} className="w-full rounded px-3 py-2 text-left hover:bg-neutral-800">Switch account</button>
                     <button type="button" onClick={() => {
                       void logout({ logoutParams: { returnTo: typeof window !== "undefined" ? window.location.origin : undefined } });
                     }} className="w-full rounded px-3 py-2 text-left hover:bg-neutral-800">Log out</button>
@@ -3540,7 +3467,7 @@ export default function ChatWindow() {
                 )}
               </>
             ) : (
-              <button type="button" onClick={() => loginWithRedirect()} className="w-full rounded-md bg-white px-4 py-2 text-sm font-medium text-black">
+              <button type="button" onClick={() => loginWithRedirect({ appState: { returnTo: "/chat" } })} className="w-full rounded-md bg-white px-4 py-2 text-sm font-medium text-black">
                 Log in
               </button>
             )}
@@ -3562,20 +3489,53 @@ export default function ChatWindow() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               {!isIncognito && (
-                <button className="flex h-10 w-10 items-center justify-center rounded-md bg-neutral-800 text-neutral-300 transition hover:bg-neutral-700 hover:text-white md:hidden" onClick={() => setIsSidebarOpen((s) => !s)} aria-label="Open chat sidebar" title="Open chat sidebar">
-                  <PanelLeftOpen size={20} aria-hidden="true" />
-                </button>
+                <>
+                  <button
+                    className="flex h-10 w-10 items-center justify-center rounded-md text-neutral-300 transition hover:bg-neutral-800 hover:text-white md:hidden"
+                    onClick={() => setIsSidebarOpen((s) => !s)}
+                    aria-label="Open chat sidebar"
+                    title="Open chat sidebar"
+                  >
+                    <PanelLeftOpen size={20} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="flex h-10 w-10 items-center justify-center rounded-md text-neutral-400 transition hover:bg-neutral-800 hover:text-white md:hidden"
+                    onClick={() => {
+                      setIsSidebarOpen(true);
+                      setIsHistorySearchOpen(true);
+                    }}
+                    aria-label="Search chat history"
+                    title="Search chats"
+                  >
+                    <Search size={18} aria-hidden="true" />
+                  </button>
+                </>
               )}
               {!isIncognito && !isHistoryVisible && (
-                <button
-                  type="button"
-                  className="hidden h-10 w-10 items-center justify-center rounded-md bg-neutral-800 text-neutral-300 transition hover:bg-neutral-700 hover:text-white md:inline-flex"
-                  onClick={() => setIsHistoryVisible(true)}
-                  aria-label="Show chat history"
-                  title="Show chat history"
-                >
-                  <PanelLeftOpen size={20} aria-hidden="true" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="hidden h-10 w-10 items-center justify-center rounded-md text-neutral-300 transition hover:bg-neutral-800 hover:text-white md:inline-flex"
+                    onClick={() => setIsHistoryVisible(true)}
+                    aria-label="Show chat history"
+                    title="Show chat history"
+                  >
+                    <PanelLeftOpen size={20} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="hidden h-10 w-10 items-center justify-center rounded-md text-neutral-400 transition hover:bg-neutral-800 hover:text-white md:inline-flex"
+                    onClick={() => {
+                      setIsHistoryVisible(true);
+                      setIsHistorySearchOpen(true);
+                    }}
+                    aria-label="Search chat history"
+                    title="Search chats"
+                  >
+                    <Search size={18} aria-hidden="true" />
+                  </button>
+                </>
               )}
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 text-sky-200">
                 <ActiveAgentIcon size={18} strokeWidth={1.8} aria-hidden="true" />
@@ -3711,7 +3671,7 @@ export default function ChatWindow() {
                   <p className="text-neutral-300">Sign in to browse and connect app integrations.</p>
                   <button
                     type="button"
-                    onClick={() => loginWithRedirect()}
+                    onClick={() => loginWithRedirect({ appState: { returnTo: "/chat" } })}
                     className="mt-4 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-neutral-950 hover:bg-neutral-200"
                   >
                     Log in
@@ -3941,7 +3901,7 @@ export default function ChatWindow() {
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-900/70 bg-rose-950/40 px-4 py-3 text-sm text-rose-200" role="alert">
                   <span>{generatedImagesError}</span>
                   {!hasSession && (
-                    <button type="button" onClick={() => loginWithRedirect()} className="rounded-md bg-white px-3 py-1.5 font-medium text-neutral-950">
+                    <button type="button" onClick={() => loginWithRedirect({ appState: { returnTo: "/chat" } })} className="rounded-md bg-white px-3 py-1.5 font-medium text-neutral-950">
                       Log in
                     </button>
                   )}
@@ -4033,19 +3993,21 @@ export default function ChatWindow() {
                   } ${
                     index === latestAssistantMessageIndex ? "chat-assistant-enter" : ""
                   }`
-                  : `group ml-auto w-fit min-w-0 max-w-[85%] self-end overflow-hidden rounded-[2rem] p-4 text-left [overflow-wrap:anywhere] shadow-md transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none ${
-                    message.promptAction
-                      ? "bg-neutral-800 shadow-black/30"
-                      : "bg-blue-600 shadow-blue-950/30"
-                  }`}
+                  : message.file?.type.startsWith("image/")
+                    ? "group ml-auto flex w-fit min-w-0 max-w-[85%] flex-col self-end text-left [overflow-wrap:anywhere]"
+                    : `group ml-auto w-fit min-w-0 max-w-[85%] self-end overflow-hidden rounded-[2rem] p-4 text-left [overflow-wrap:anywhere] shadow-md transition-transform duration-300 ease-out hover:scale-[1.015] active:scale-[0.99] motion-reduce:transition-none ${
+                        message.promptAction
+                          ? "bg-neutral-800 shadow-black/30"
+                          : "bg-blue-600 shadow-blue-950/30"
+                      }`}
               >
                 {message.role === "user" && message.file && (
-                  <div className="mb-3">
+                  <div className={message.file.type.startsWith("image/") ? "mb-2 self-end" : "mb-3"}>
                     {message.file.type.startsWith("image/") ? (
                       <img
                         src={message.file.dataUrl}
                         alt={message.file.name || "Attached image"}
-                        className="max-h-64 max-w-full rounded-lg object-contain"
+                        className="max-h-64 max-w-full object-contain"
                       />
                     ) : (
                       <span className="inline-flex max-w-full items-center gap-2 rounded-lg bg-blue-700/70 px-3 py-2 text-xs text-blue-100">
@@ -4136,6 +4098,14 @@ export default function ChatWindow() {
                     : "text-sm leading-7"
                 } ${
                   message.role === "user" && message.promptAction ? "flex items-start gap-2" : ""
+                } ${
+                  message.role === "user" && message.file?.type.startsWith("image/")
+                    ? `ml-auto w-fit rounded-[2rem] p-4 ${
+                        message.promptAction
+                          ? "bg-neutral-800 shadow-md shadow-black/30"
+                          : "bg-blue-600 shadow-md shadow-blue-950/30"
+                      }`
+                    : ""
                 } select-text`}>
                   {message.role === "user" && message.promptAction && (
                     <span className="mt-1 shrink-0 text-sky-200" aria-hidden="true">
@@ -4351,7 +4321,7 @@ export default function ChatWindow() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => loginWithRedirect()}
+                      onClick={() => loginWithRedirect({ appState: { returnTo: "/chat" } })}
                       className="shrink-0 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-neutral-200"
                     >
                       Log in
