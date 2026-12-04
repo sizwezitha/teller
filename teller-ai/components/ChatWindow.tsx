@@ -106,6 +106,8 @@ const PROMPT_ACTION_ICON_COLORS: Record<PromptAction, string> = {
   search: "text-emerald-300",
 };
 
+const PENDING_IMAGE_REQUEST_KEY = "teller-pending-image-request";
+
 type Message = {
   role: "user" | "assistant";
   content: string;
@@ -1103,6 +1105,7 @@ export default function ChatWindow() {
   const [selectedImageTemplatePrompt, setSelectedImageTemplatePrompt] = useState<string | null>(null);
   const [selectedWriteTemplatePrompt, setSelectedWriteTemplatePrompt] = useState<string | null>(null);
   const [showImageLoginPrompt, setShowImageLoginPrompt] = useState(false);
+  const resumeImageRequestAfterLoginRef = useRef(false);
   const [isFormattingToolbarExpanded, setIsFormattingToolbarExpanded] = useState(false);
   const [hasPromptSelection, setHasPromptSelection] = useState(false);
   const [isPromptTextMenuOpen, setIsPromptTextMenuOpen] = useState(false);
@@ -1308,6 +1311,48 @@ export default function ChatWindow() {
   useEffect(() => {
     setIsMounted(true);
   }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    const storedRequest = sessionStorage.getItem(PENDING_IMAGE_REQUEST_KEY);
+    if (!storedRequest) return;
+
+    try {
+      const request: unknown = JSON.parse(storedRequest);
+      if (
+        typeof request !== "object" ||
+        request === null ||
+        !("prompt" in request) ||
+        typeof request.prompt !== "string" ||
+        !request.prompt.trim()
+      ) {
+        sessionStorage.removeItem(PENDING_IMAGE_REQUEST_KEY);
+        return;
+      }
+
+      const prompt = request.prompt;
+      const promptAction =
+        "promptAction" in request &&
+        (request.promptAction === "image" || request.promptAction === "write" || request.promptAction === "search")
+          ? request.promptAction
+          : null;
+      const imageTemplatePrompt =
+        "imageTemplatePrompt" in request && typeof request.imageTemplatePrompt === "string"
+          ? request.imageTemplatePrompt
+          : null;
+      const restoreTimer = window.setTimeout(() => {
+        setInput(prompt);
+        setSelectedPromptAction(promptAction);
+        setSelectedImageTemplatePrompt(imageTemplatePrompt);
+        resumeImageRequestAfterLoginRef.current = true;
+        setShowImageLoginPrompt(true);
+      }, 0);
+      return () => window.clearTimeout(restoreTimer);
+    } catch (error) {
+      console.error("Could not restore the pending image request:", error);
+      sessionStorage.removeItem(PENDING_IMAGE_REQUEST_KEY);
+    }
+  }, [authReady]);
 
   useEffect(() => () => {
     voiceReplyAudioRef.current?.audio.pause();
@@ -2199,12 +2244,13 @@ export default function ChatWindow() {
       isImageModificationPrompt(submittedMessage) ||
       isImageGenerationPrompt(submittedMessage);
     if (authReady && !hasSession && activeAgent === "teller" && requestsImageGeneration) {
+      sessionStorage.setItem(PENDING_IMAGE_REQUEST_KEY, JSON.stringify({
+        prompt: submittedMessage,
+        promptAction: requestPromptAction,
+        imageTemplatePrompt: selectedImageTemplatePrompt,
+      }));
+      resumeImageRequestAfterLoginRef.current = true;
       setShowImageLoginPrompt(true);
-      promptUndoStackRef.current = [];
-      setInput("");
-      setSelectedPromptAction(null);
-      setSelectedImageTemplatePrompt(null);
-      setSelectedWriteTemplatePrompt(null);
       return;
     }
     if (monthlyChatCount >= usageLimit && !getExplicitMemoryRequest(submittedMessage)) return;
@@ -2614,6 +2660,22 @@ export default function ChatWindow() {
       });
     }
   }
+
+  useEffect(() => {
+    if (
+      !hasSession ||
+      !showImageLoginPrompt ||
+      !resumeImageRequestAfterLoginRef.current ||
+      !historyHydratedRef.current ||
+      !activeHistoryId ||
+      activeAgent !== "teller"
+    ) return;
+
+    resumeImageRequestAfterLoginRef.current = false;
+    sessionStorage.removeItem(PENDING_IMAGE_REQUEST_KEY);
+    setShowImageLoginPrompt(false);
+    void sendMessage(input);
+  }, [activeAgent, activeHistoryId, hasSession, histories, input, sendMessage, showImageLoginPrompt]);
 
   async function confirmPendingAppAction(messageIndex: number) {
     const action = messages[messageIndex]?.pendingAction;
@@ -4098,14 +4160,6 @@ export default function ChatWindow() {
                     : "text-sm leading-7"
                 } ${
                   message.role === "user" && message.promptAction ? "flex items-start gap-2" : ""
-                } ${
-                  message.role === "user" && message.file?.type.startsWith("image/")
-                    ? `ml-auto w-fit rounded-[2rem] p-4 ${
-                        message.promptAction
-                          ? "bg-neutral-800 shadow-md shadow-black/30"
-                          : "bg-blue-600 shadow-md shadow-blue-950/30"
-                      }`
-                    : ""
                 } select-text`}>
                   {message.role === "user" && message.promptAction && (
                     <span className="mt-1 shrink-0 text-sky-200" aria-hidden="true">
@@ -4316,7 +4370,7 @@ export default function ChatWindow() {
                 {showImageLoginPrompt && authReady && !hasSession && (
                   <div className="mb-1 flex items-center gap-3 rounded-xl border border-fuchsia-500/30 bg-fuchsia-950/30 px-3 py-2.5" role="alert">
                     <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-neutral-100">Log in to generate or edit images</p>
+                      <p className="text-sm font-medium text-neutral-100">Sign in to generate or edit images</p>
                       <p className="mt-0.5 text-xs text-neutral-400">Your image request requires an account.</p>
                     </div>
                     <button
@@ -4328,7 +4382,11 @@ export default function ChatWindow() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setShowImageLoginPrompt(false)}
+                      onClick={() => {
+                        resumeImageRequestAfterLoginRef.current = false;
+                        sessionStorage.removeItem(PENDING_IMAGE_REQUEST_KEY);
+                        setShowImageLoginPrompt(false);
+                      }}
                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-neutral-800 hover:text-white"
                       aria-label="Dismiss login prompt"
                     >

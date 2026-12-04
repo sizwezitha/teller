@@ -10,6 +10,8 @@ type UserChatData = {
 
 export type UserAccountData = {
   planKey: string;
+  email: string;
+  emailVerified: boolean;
   firstName: string;
   surname: string;
   country: string;
@@ -110,6 +112,11 @@ async function ensureSchema() {
         )
       `);
       await getPool().query(`
+        ALTER TABLE teller_user_accounts
+          ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '',
+          ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE
+      `);
+      await getPool().query(`
         CREATE TABLE IF NOT EXISTS teller_user_voice_prompts (
           user_id TEXT PRIMARY KEY,
           file_name TEXT NOT NULL,
@@ -142,6 +149,8 @@ async function ensureSchema() {
         CREATE TABLE IF NOT EXISTS teller_user_accounts (
           user_id TEXT PRIMARY KEY,
           plan_key TEXT NOT NULL DEFAULT 'free',
+          email TEXT NOT NULL DEFAULT '',
+          email_verified BOOLEAN NOT NULL DEFAULT FALSE,
           first_name TEXT NOT NULL DEFAULT '',
           surname TEXT NOT NULL DEFAULT '',
           country TEXT NOT NULL DEFAULT '',
@@ -383,6 +392,8 @@ export function getCurrentUsageDate() {
 export async function getUserAccountData(userId: string): Promise<UserAccountData> {
   await ensureSchema();
   const result = await getPool().query<{
+    email: string;
+    email_verified: boolean;
     plan_key: string;
     first_name: string;
     surname: string;
@@ -391,7 +402,7 @@ export async function getUserAccountData(userId: string): Promise<UserAccountDat
     phone_number: string;
   }>(
     `
-      SELECT plan_key, first_name, surname, country, phone_country, phone_number
+      SELECT email, email_verified, plan_key, first_name, surname, country, phone_country, phone_number
       FROM teller_user_accounts
       WHERE user_id = $1
     `,
@@ -401,6 +412,8 @@ export async function getUserAccountData(userId: string): Promise<UserAccountDat
   return row
     ? {
         planKey: row.plan_key,
+        email: row.email,
+        emailVerified: row.email_verified,
         firstName: row.first_name,
         surname: row.surname,
         country: row.country,
@@ -409,6 +422,8 @@ export async function getUserAccountData(userId: string): Promise<UserAccountDat
       }
     : {
         planKey: "free",
+        email: "",
+        emailVerified: false,
         firstName: "",
         surname: "",
         country: "",
@@ -524,28 +539,88 @@ export async function resolveAnomalyEvent(id: string) {
 }
 
 export async function getAllUserAccountData() {
-      await ensureSchema();
-      const result = await getPool().query<{
-        user_id: string;
-        plan_key: string;
-        first_name: string;
-        surname: string;
-        country: string;
-        phone_number: string;
-        updated_at: Date;
-      }>(`
-        SELECT user_id, plan_key, first_name, surname, country, phone_number, updated_at
-        FROM teller_user_accounts
-      `);
-      return result.rows.map((row) => ({
-        userId: row.user_id,
-        planKey: row.plan_key,
-        firstName: row.first_name,
-        surname: row.surname,
-        country: row.country,
-        phoneNumber: row.phone_number,
-        updatedAt: row.updated_at,
-      }));
+  await ensureSchema();
+  const result = await getPool().query<{
+    user_id: string;
+    email: string;
+    email_verified: boolean;
+    plan_key: string;
+    first_name: string;
+    surname: string;
+    country: string;
+    phone_number: string;
+    updated_at: Date;
+  }>(`
+    SELECT user_id, email, email_verified, plan_key, first_name, surname, country, phone_number, updated_at
+    FROM teller_user_accounts
+    WHERE email <> ''
+    ORDER BY lower(email), user_id
+  `);
+  return result.rows.map((row) => ({
+    userId: row.user_id,
+    email: row.email,
+    emailVerified: row.email_verified,
+    planKey: row.plan_key,
+    firstName: row.first_name,
+    surname: row.surname,
+    country: row.country,
+    phoneNumber: row.phone_number,
+    updatedAt: row.updated_at,
+  }));
+}
+
+export async function syncUserAccountIdentity(
+  userId: string,
+  identity: {
+    email: string;
+    emailVerified: boolean;
+    firstName: string;
+    surname: string;
+  },
+) {
+  await ensureSchema();
+  await getPool().query(
+    `
+      INSERT INTO teller_user_accounts (
+        user_id, email, email_verified, first_name, surname, updated_at
+      )
+      VALUES ($1, $2, $3, $4, $5, NOW())
+      ON CONFLICT (user_id) DO UPDATE SET
+        email = EXCLUDED.email,
+        email_verified = EXCLUDED.email_verified,
+        first_name = CASE
+          WHEN teller_user_accounts.first_name = '' THEN EXCLUDED.first_name
+          ELSE teller_user_accounts.first_name
+        END,
+        surname = CASE
+          WHEN teller_user_accounts.surname = '' THEN EXCLUDED.surname
+          ELSE teller_user_accounts.surname
+        END,
+        updated_at = NOW()
+    `,
+    [
+      userId,
+      identity.email.trim().toLowerCase(),
+      identity.emailVerified,
+      identity.firstName,
+      identity.surname,
+    ],
+  );
+}
+
+export async function findUserAccountIdsByEmail(email: string) {
+  await ensureSchema();
+  const result = await getPool().query<{ user_id: string }>(
+    `
+      SELECT user_id
+      FROM teller_user_accounts
+      WHERE lower(email) = lower($1) AND email_verified = TRUE
+      ORDER BY user_id
+      LIMIT 2
+    `,
+    [email.trim()],
+  );
+  return result.rows.map((row) => row.user_id);
 }
 
 export async function updateUserAccountProfile(

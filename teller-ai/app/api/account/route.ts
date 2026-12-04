@@ -8,6 +8,7 @@ import {
   getUserChatData,
   getUserDailyImageUsage,
   getUserProfilePicture,
+  syncUserAccountIdentity,
   updateUserAccountProfile,
 } from "@/lib/postgres";
 import { LOCAL_TEST_USER_ID } from "@/lib/local-test-auth";
@@ -38,6 +39,12 @@ export async function GET(request: Request) {
   }
 
   try {
+    await syncUserAccountIdentity(userId, {
+      email: identity.email || "",
+      emailVerified: Boolean(identity.email_verified),
+      firstName: identity.given_name || "",
+      surname: identity.family_name || "",
+    });
     const [account, chatData, imageGenerationCount, profilePicture] = await Promise.all([
       getUserAccountData(userId),
       getUserChatData(userId),

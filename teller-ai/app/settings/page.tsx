@@ -61,7 +61,6 @@ export default function AccountSettingsPage() {
   const [accountTierMessage, setAccountTierMessage] = useState("");
   const [accountTierError, setAccountTierError] = useState("");
   const [deleteAccountConfirmation, setDeleteAccountConfirmation] = useState("");
-  const [deleteAccountConfirmationTarget, setDeleteAccountConfirmationTarget] = useState<string | null>(null);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
   const [deleteAccountError, setDeleteAccountError] = useState("");
   const [userMemories, setUserMemories] = useState<UserMemory[]>([]);
@@ -83,7 +82,7 @@ export default function AccountSettingsPage() {
       user?.picture ||
       "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=200&q=80",
   };
-  const accountDeletionName = deleteAccountConfirmationTarget ?? accountProfile.name;
+  const accountDeletionName = accountProfile.name;
 
   useEffect(() => {
     try {
@@ -425,13 +424,7 @@ export default function AccountSettingsPage() {
         body: JSON.stringify({ confirmationName: deleteAccountConfirmation }),
       });
       const result = await response.json();
-      if (!response.ok) {
-        if (typeof result.retryConfirmationName === "string") {
-          setDeleteAccountConfirmationTarget(result.retryConfirmationName);
-          setDeleteAccountConfirmation("");
-        }
-        throw new Error(result.error || "Could not delete the account.");
-      }
+      if (!response.ok) throw new Error(result.error || "Could not delete Teller data.");
       localStorage.removeItem(preferencesKey);
       await logout({ logoutParams: { returnTo: window.location.origin } });
     } catch (error) {
@@ -571,7 +564,7 @@ export default function AccountSettingsPage() {
             <section className="rounded-xl border border-neutral-800 bg-neutral-950 p-5">
               <h2 className="text-lg font-semibold">Registered account list</h2>
               <p className="mt-2 text-sm text-neutral-400">
-                Download a JSON file with each registered account&apos;s email, name, plan, country, phone number, and account update time.
+                Download a JSON file with account details stored in PostgreSQL. Users are recorded when they open Account Settings.
               </p>
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 <button
@@ -590,7 +583,7 @@ export default function AccountSettingsPage() {
               <form onSubmit={(event) => void updateAccountTier(event)} className="mt-6 border-t border-neutral-800 pt-5">
                 <h3 className="text-sm font-semibold">Change a user&apos;s tier</h3>
                 <p className="mt-1 text-sm text-neutral-400">
-                  Enter another registered user&apos;s email and assign Free, Pro, or Business. This changes app access only, not billing subscriptions.
+                  Enter another verified account email recorded in PostgreSQL and assign Free, Pro, or Business. This changes app access only, not billing subscriptions.
                 </p>
                 <div className="mt-3 flex flex-wrap items-end gap-3">
                   <label className="min-w-56 flex-1 text-sm">
@@ -918,9 +911,9 @@ export default function AccountSettingsPage() {
 
           {isAuthenticated && user?.sub !== LOCAL_TEST_USER_ID && (
             <section className="rounded-xl border border-red-900/60 bg-red-950/20 p-5">
-              <h2 className="text-lg font-semibold text-red-200">Delete account</h2>
+              <h2 className="text-lg font-semibold text-red-200">Delete Teller data</h2>
               <p className="mt-2 text-sm text-neutral-300">
-                This permanently deletes your Teller profile, chats, uploaded and generated media, memories, usage data, personal voice sample, and saved Google connection, then removes your Auth0 login. This cannot be undone.
+                This permanently deletes your Teller profile, chats, uploaded and generated media, memories, usage data, personal voice sample, and saved Google connection. Your sign-in account remains active and can be used to sign up again. This cannot be undone.
               </p>
               <p className="mt-2 text-sm text-amber-200">
                 Deleting your account does not cancel a paid subscription. Cancel billing separately before proceeding.
@@ -952,7 +945,7 @@ export default function AccountSettingsPage() {
                   {isDeletingAccount
                     ? <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />
                     : <Trash2 aria-hidden="true" className="h-4 w-4" />}
-                  {isDeletingAccount ? "Deleting account..." : "Permanently delete account"}
+                  {isDeletingAccount ? "Deleting data..." : "Permanently delete Teller data"}
                 </button>
                 {deleteAccountError && <p role="alert" className="text-sm text-red-300">{deleteAccountError}</p>}
               </form>
