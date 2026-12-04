@@ -967,7 +967,23 @@ export default function ChatWindow() {
   const loading = activeHistoryId !== null && loadingHistoryIds.has(activeHistoryId);
   const researchSites = activeHistoryId ? researchSitesByHistory[activeHistoryId] || [] : [];
   const isGeneratingImage = activeHistoryId !== null && generatingImageHistoryIds.has(activeHistoryId);
+  const [imageGenerationProgress, setImageGenerationProgress] = useState(0);
   const isThinking = loading && activeAgent === "teller" && !isGeneratingImage;
+
+  useEffect(() => {
+    if (!isGeneratingImage) {
+      setImageGenerationProgress(0);
+      return;
+    }
+
+    setImageGenerationProgress(0);
+    const progressInterval = window.setInterval(() => {
+      setImageGenerationProgress((progress) => Math.min(progress + 1, 95));
+    }, 400);
+
+    return () => window.clearInterval(progressInterval);
+  }, [isGeneratingImage]);
+
   const isRecordingRef = useRef(false);
   const isStartingRecordingRef = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -1956,6 +1972,7 @@ export default function ChatWindow() {
     } else {
       setDailyImageCount((count) => count + 1);
     }
+    setImageGenerationProgress(100);
 
     const generatedImage: Message = {
       role: "assistant",
@@ -3972,7 +3989,7 @@ export default function ChatWindow() {
                 className="mr-auto flex min-h-24 w-full max-w-[85%] items-center justify-start gap-3 py-4 [overflow-wrap:anywhere]"
                 role="status"
                 aria-label={isGeneratingImage
-                  ? "Creating your image"
+                  ? `Estimated image generation progress: ${imageGenerationProgress}%`
                   : researchSites.length > 0
                     ? `Researching ${researchSites.length} websites; Grope is thinking`
                     : "Grope is thinking"}
@@ -3994,11 +4011,24 @@ export default function ChatWindow() {
                   </div>
                 )}
                 {isGeneratingImage ? (
-                  <span className="pixel-loader pixel-loader--large" aria-hidden="true">
-                    {Array.from({ length: 49 }, (_, index) => (
-                      <span className="pixel-loader__pixel" key={index} />
-                    ))}
-                  </span>
+                  <div className="image-generation-loader">
+                    <div className="image-generation-screen" aria-hidden="true">
+                      <span className="image-generation-screen__dots">
+                        {Array.from({ length: 121 }, (_, index) => (
+                          <span
+                            className="image-generation-screen__dot"
+                            key={index}
+                            style={{
+                              animationDelay: `${(index % 11) * 70 + Math.floor(index / 11) * 45}ms`,
+                            }}
+                          />
+                        ))}
+                      </span>
+                    </div>
+                    <span className="image-generation-progress" aria-hidden="true">
+                      {imageGenerationProgress}%
+                    </span>
+                  </div>
                 ) : (
                   <NeutronStarLoader />
                 )}
