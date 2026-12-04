@@ -5,10 +5,10 @@ import { LOCAL_TEST_USER_ID } from "@/lib/local-test-auth";
 import { paypalBaseUrl } from "@/lib/paypal";
 
 const planAmounts: Record<string, string> = {
-  "pro-monthly": "90.00",
-  "business-monthly": "260.00",
-  "pro-yearly": "600.00",
-  "business-yearly": "2900.00",
+  "pro-monthly": "11.00",
+  "business-monthly": "60.00",
+  "pro-yearly": "100.00",
+  "business-yearly": "400.00",
 };
 
 const zarToUsdRate = Number(process.env.PAYPAL_ZAR_TO_USD_RATE || "0.0549");
