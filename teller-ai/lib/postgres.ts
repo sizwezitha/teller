@@ -33,6 +33,16 @@ export type UserMemory = {
   createdAt: string;
 };
 
+export type AnomalyEvent = {
+  id: string;
+  historyId: string;
+  title: string;
+  reporterEmail: string | null;
+  findings: Array<{ code: string; detail: string }>;
+  firstSeenAt: string;
+  lastSeenAt: string;
+};
+
 const globalForPostgres = globalThis as typeof globalThis & {
   tellerPostgresPool?: Pool;
   tellerPostgresSchema?: Promise<void>;
@@ -195,6 +205,23 @@ async function ensureSchema() {
           action JSONB NOT NULL,
           expires_at TIMESTAMPTZ NOT NULL
         )
+      `);
+      await getPool().query(`
+        CREATE TABLE IF NOT EXISTS teller_anomaly_events (
+          id TEXT PRIMARY KEY,
+          user_id TEXT,
+          reporter_email TEXT,
+          history_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          findings JSONB NOT NULL DEFAULT '[]'::jsonb,
+          status TEXT NOT NULL CHECK (status IN ('open', 'resolved')),
+          first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      await getPool().query(`
+        CREATE INDEX IF NOT EXISTS teller_anomaly_events_status_last_seen_idx
+        ON teller_anomaly_events (status, last_seen_at DESC)
       `);
     });
   }
@@ -406,12 +433,94 @@ export async function deleteUserAccountData(userId: string) {
         "DELETE FROM teller_google_oauth_states WHERE user_id = $1",
         "DELETE FROM teller_google_pending_actions WHERE user_id = $1",
         "DELETE FROM teller_composio_pending_actions WHERE user_id = $1",
+        "DELETE FROM teller_anomaly_events WHERE user_id = $1",
       ]);
       await deleteUserRows(getCyberAgentPool(), userId, [
         "DELETE FROM teller_google_connections WHERE user_id = $1",
         "DELETE FROM teller_google_oauth_states WHERE user_id = $1",
         "DELETE FROM teller_google_pending_actions WHERE user_id = $1",
       ]);
+}
+
+export async function saveAnomalyEvent(input: {
+  id: string;
+  userId: string | null;
+  reporterEmail: string | null;
+  historyId: string;
+  title: string;
+  findings: Array<{ code: string; detail: string }>;
+}) {
+  await ensureSchema();
+  if (input.findings.length === 0) {
+    await getPool().query(
+      "UPDATE teller_anomaly_events SET status = 'resolved', last_seen_at = NOW() WHERE id = $1",
+      [input.id],
+    );
+    return;
+  }
+  await getPool().query(
+    `
+      INSERT INTO teller_anomaly_events (
+        id, user_id, reporter_email, history_id, title, findings, status
+      )
+      VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'open')
+      ON CONFLICT (id) DO UPDATE SET
+        user_id = EXCLUDED.user_id,
+        reporter_email = EXCLUDED.reporter_email,
+        title = EXCLUDED.title,
+        findings = EXCLUDED.findings,
+        status = 'open',
+        last_seen_at = NOW()
+    `,
+    [
+      input.id,
+      input.userId,
+      input.reporterEmail,
+      input.historyId,
+      input.title,
+      JSON.stringify(input.findings),
+    ],
+  );
+}
+
+export async function getOpenAnomalyEvents(limit = 100) {
+  await ensureSchema();
+  const result = await getPool().query<{
+    id: string;
+    history_id: string;
+    title: string;
+    reporter_email: string | null;
+    findings: Array<{ code: string; detail: string }>;
+    first_seen_at: Date;
+    last_seen_at: Date;
+  }>(
+    `
+      SELECT id, history_id, title, reporter_email, findings, first_seen_at, last_seen_at
+      FROM teller_anomaly_events
+      WHERE status = 'open'
+      ORDER BY last_seen_at DESC
+      LIMIT $1
+    `,
+    [Math.max(1, Math.min(200, Math.floor(limit)))],
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    historyId: row.history_id,
+    title: row.title,
+    reporterEmail: row.reporter_email,
+    findings: row.findings,
+    firstSeenAt: row.first_seen_at.toISOString(),
+    lastSeenAt: row.last_seen_at.toISOString(),
+  }));
+}
+
+export async function resolveAnomalyEvent(id: string) {
+  await ensureSchema();
+  const result = await getPool().query(
+    "UPDATE teller_anomaly_events SET status = 'resolved' WHERE id = $1 AND status = 'open'",
+    [id],
+  );
+  return (result.rowCount || 0) > 0;
 }
 
 export async function getAllUserAccountData() {

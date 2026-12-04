@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
+import { getAuthenticatedUser } from "@/lib/auth0-auth";
 import { getNvidiaComposioDiscoveryModel } from "@/lib/nvidia-ai";
 import { callNvidiaModelCompletion } from "@/lib/nvidia-chat";
+import { saveAnomalyEvent } from "@/lib/postgres";
 
 export const runtime = "nodejs";
 
@@ -8,6 +11,16 @@ type ModelFinding = {
   code: "title_mismatch" | "chat_pattern";
   detail: string;
 };
+
+const LOCAL_FINDING_CODES = new Set([
+  "title_placeholder",
+  "title_malformed",
+  "title_mismatch",
+  "repeated_message",
+  "suspicious_filename",
+  "invalid_tool_name",
+  "assistant_error_reply",
+]);
 
 type CompletionResponse = {
   choices?: Array<{
@@ -54,8 +67,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
 
-  if (!isRecord(body) || typeof body.title !== "string" || !Array.isArray(body.messages)) {
-    return NextResponse.json({ error: "A chat title and messages are required." }, { status: 400 });
+  if (
+    !isRecord(body) ||
+    typeof body.historyId !== "string" ||
+    !body.historyId.trim() ||
+    body.historyId.length > 100 ||
+    typeof body.title !== "string" ||
+    !Array.isArray(body.messages)
+  ) {
+    return NextResponse.json({ error: "A chat ID, title, and messages are required." }, { status: 400 });
   }
 
   const messages = body.messages
@@ -84,6 +104,22 @@ export async function POST(request: Request) {
   if (!messages.some((message) => message.role === "user" && message.content.trim())) {
     return NextResponse.json({ error: "At least one user message is required." }, { status: 400 });
   }
+
+  const localFindings = Array.isArray(body.localFindings)
+    ? body.localFindings.flatMap((finding) => {
+        if (
+          !isRecord(finding) ||
+          typeof finding.code !== "string" ||
+          !LOCAL_FINDING_CODES.has(finding.code) ||
+          typeof finding.detail !== "string" ||
+          !finding.detail.trim()
+        ) return [];
+        return [{ code: finding.code, detail: finding.detail.trim().slice(0, 240) }];
+      }).slice(0, 10)
+    : [];
+  const identity = await getAuthenticatedUser(request);
+  let modelFindings: ModelFinding[] = [];
+  let modelError: string | null = null;
 
   try {
     const result = await callNvidiaModelCompletion<CompletionResponse>({
@@ -114,15 +150,47 @@ export async function POST(request: Request) {
 
     const findings = parseModelFindings(result.choices?.[0]?.message?.content);
     if (!findings) {
-      return NextResponse.json(
-        { error: "The anomaly model returned an invalid result." },
-        { status: 502 },
-      );
+      modelError = "The anomaly model returned an invalid result.";
+    } else {
+      modelFindings = findings;
     }
-
-    return NextResponse.json({ findings });
   } catch (error) {
     console.error("Chat anomaly API error:", error);
-    return NextResponse.json({ error: "Could not analyze chat anomalies." }, { status: 500 });
+    modelError = error instanceof Error ? error.message.slice(0, 180) : "Could not analyze chat anomalies.";
   }
+
+  const findings = [
+    ...localFindings,
+    ...modelFindings,
+    ...(modelError
+      ? [{ code: "model_review_error", detail: `Model review failed: ${modelError}` }]
+      : []),
+  ].filter((finding, index, all) => (
+    all.findIndex((other) => other.code === finding.code && other.detail === finding.detail) === index
+  ));
+
+  if (identity) {
+    const historyId = body.historyId.slice(0, 100);
+    const id = createHash("sha256")
+      .update(`${identity.sub}:${historyId}`)
+      .digest("hex");
+    try {
+      await saveAnomalyEvent({
+        id,
+        userId: identity.sub,
+        reporterEmail: identity.email_verified ? identity.email?.trim().toLowerCase() || null : null,
+        historyId,
+        title: body.title.slice(0, 120),
+        findings,
+      });
+    } catch (error) {
+      console.error("Could not save chat anomaly event:", error);
+      return NextResponse.json(
+        { error: "Could not save the anomaly report." },
+        { status: 500 },
+      );
+    }
+  }
+
+  return NextResponse.json({ findings });
 }

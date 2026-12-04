@@ -17,6 +17,16 @@ type UserMemory = {
   createdAt: string;
 };
 
+type AnomalyEvent = {
+  id: string;
+  historyId: string;
+  title: string;
+  reporterEmail: string | null;
+  findings: Array<{ code: string; detail: string }>;
+  firstSeenAt: string;
+  lastSeenAt: string;
+};
+
 export default function AccountSettingsPage() {
   const { user, isAuthenticated, isLoading, loginWithRedirect, logout, getAccessTokenSilently } = useAppAuth();
   const canManageVoiceSample = isVoicePromptManager(user?.email, user?.email_verified);
@@ -60,6 +70,10 @@ export default function AccountSettingsPage() {
   const [memoryMessage, setMemoryMessage] = useState("");
   const [isLoadingMemories, setIsLoadingMemories] = useState(true);
   const [isSavingMemory, setIsSavingMemory] = useState(false);
+  const [canReviewAnomalies, setCanReviewAnomalies] = useState(false);
+  const [anomalyEvents, setAnomalyEvents] = useState<AnomalyEvent[]>([]);
+  const [anomalyEventsError, setAnomalyEventsError] = useState("");
+  const [resolvingAnomalyId, setResolvingAnomalyId] = useState<string | null>(null);
 
   const accountProfile = {
     name: [firstName, surname].filter(Boolean).join(" ") || user?.name || "Teller User",
@@ -211,6 +225,65 @@ export default function AccountSettingsPage() {
       active = false;
     };
   }, [getAccessTokenSilently, isAuthenticated, isLoading]);
+
+  useEffect(() => {
+    if (isLoading || !isAuthenticated) return;
+    let active = true;
+    const loadAnomalyEvents = async () => {
+      try {
+        const token = await getAccessTokenSilently();
+        const response = await fetch("/api/admin/anomalies", {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        });
+        if (response.status === 403) return;
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not load anomaly reports.");
+        if (!Array.isArray(result.events)) throw new Error("The anomaly reports response was invalid.");
+        if (active) {
+          setAnomalyEvents(result.events);
+          setCanReviewAnomalies(true);
+        }
+      } catch (error) {
+        if (active) {
+          setAnomalyEventsError(
+            error instanceof Error ? error.message : "Could not load anomaly reports.",
+          );
+        }
+      }
+    };
+    void loadAnomalyEvents();
+    const refreshTimer = window.setInterval(() => void loadAnomalyEvents(), 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(refreshTimer);
+    };
+  }, [getAccessTokenSilently, isAuthenticated, isLoading]);
+
+  async function resolveAnomaly(id: string) {
+    setResolvingAnomalyId(id);
+    setAnomalyEventsError("");
+    try {
+      const token = await getAccessTokenSilently();
+      const response = await fetch("/api/admin/anomalies", {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ id }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not clear this anomaly report.");
+      setAnomalyEvents((previous) => previous.filter((event) => event.id !== id));
+    } catch (error) {
+      setAnomalyEventsError(
+        error instanceof Error ? error.message : "Could not clear this anomaly report.",
+      );
+    } finally {
+      setResolvingAnomalyId(null);
+    }
+  }
 
   async function saveAllSettings() {
     setIsSavingSettings(true);
@@ -742,6 +815,68 @@ export default function AccountSettingsPage() {
                 {voiceSampleMessage && <span role="status" className="text-sm text-emerald-400">{voiceSampleMessage}</span>}
                 {voiceSampleError && <span role="alert" className="text-sm text-red-400">{voiceSampleError}</span>}
               </div>}
+            </section>
+          )}
+
+          {isAuthenticated && canReviewAnomalies && (
+            <section className="rounded-xl border border-amber-400/20 bg-neutral-950 p-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-semibold">Chat anomaly and error reports</h2>
+                  <p className="mt-1 text-sm text-neutral-400">
+                    Reports from signed-in chats. Message contents are not stored in this inbox.
+                  </p>
+                </div>
+                <span className="rounded-full bg-amber-400/10 px-2.5 py-1 text-xs text-amber-200">
+                  {anomalyEvents.length} open
+                </span>
+              </div>
+              {anomalyEventsError && (
+                <p className="mt-4 text-sm text-rose-300" role="alert">{anomalyEventsError}</p>
+              )}
+              {anomalyEvents.length > 0 ? (
+                <ul className="mt-4 divide-y divide-neutral-800">
+                  {anomalyEvents.map((event) => (
+                    <li key={event.id} className="py-4 first:pt-0 last:pb-0">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="break-words text-sm font-medium text-neutral-100">
+                            {event.title || "Untitled chat"}
+                          </h3>
+                          <p className="mt-1 text-xs text-neutral-500">
+                            {event.reporterEmail || "Signed-in user"} · Chat {event.historyId} · Last seen{" "}
+                            {new Date(event.lastSeenAt).toLocaleString()}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void resolveAnomaly(event.id)}
+                          disabled={resolvingAnomalyId === event.id}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:bg-neutral-800 disabled:cursor-wait disabled:opacity-60"
+                        >
+                          {resolvingAnomalyId === event.id
+                            ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                            : <Check size={13} aria-hidden="true" />}
+                          Clear
+                        </button>
+                      </div>
+                      <ul className="mt-3 space-y-1.5">
+                        {event.findings.map((finding, index) => (
+                          <li
+                            key={`${finding.code}-${index}`}
+                            className="rounded-md bg-neutral-900 px-3 py-2 text-xs text-amber-100"
+                          >
+                            <span className="mr-2 font-semibold">{finding.code.replaceAll("_", " ")}</span>
+                            <span className="text-neutral-300">{finding.detail}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-4 text-sm text-neutral-500">No open anomaly or error reports.</p>
+              )}
             </section>
           )}
 

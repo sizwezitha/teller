@@ -50,16 +50,22 @@ export async function getAuthenticatedUser(request: Request): Promise<Authentica
 
   if (!authorization?.startsWith("Bearer ") || !auth0Domain) return null;
 
-  const userInfoResponse = await fetch(`https://${auth0Domain}/userinfo`, {
-    headers: { Authorization: authorization },
-    cache: "no-store",
-  });
-  if (userInfoResponse.ok) {
-    const identity = toIdentity(await userInfoResponse.json());
-    if (identity) return identity;
+  try {
+    const userInfoResponse = await fetch(`https://${auth0Domain}/userinfo`, {
+      headers: { Authorization: authorization },
+      cache: "no-store",
+    });
+    if (userInfoResponse.ok) {
+      const identity = toIdentity(await userInfoResponse.json());
+      if (identity) return identity;
+    }
+  } catch (error) {
+    console.error("Auth0 userinfo lookup failed; trying configured JWT validation:", error);
   }
 
-  const audience = process.env.NEXT_PUBLIC_AUTH0_AUDIENCE;
+  const audience =
+    process.env.NEXT_PUBLIC_AUTH0_AUDIENCE?.trim() ||
+    process.env.AUTH0_AUDIENCE?.trim();
   if (!audience) return null;
 
   try {

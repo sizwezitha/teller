@@ -21,7 +21,9 @@ export type ChatAnomaly = {
     | "chat_pattern"
     | "repeated_message"
     | "suspicious_filename"
-    | "invalid_tool_name";
+    | "invalid_tool_name"
+    | "model_review_error"
+    | "assistant_error_reply";
   detail: string;
 };
 
@@ -40,6 +42,8 @@ const ANOMALY_CODES: ReadonlySet<unknown> = new Set([
   "repeated_message",
   "suspicious_filename",
   "invalid_tool_name",
+  "model_review_error",
+  "assistant_error_reply",
 ]);
 
 function words(value: string) {
@@ -113,6 +117,19 @@ export function analyzeChatAnomalies(history: AnomalyHistory): ChatAnomaly[] {
   }
 
   for (const message of history.messages) {
+    if (
+      message.role === "assistant" &&
+      classifyAssistantErrorIntent(message.content, false) === "NO_RESPONSE"
+    ) {
+      anomalies.push({
+        code: "assistant_error_reply",
+        detail: "The assistant returned an error or failed-response message.",
+      });
+      break;
+    }
+  }
+
+  for (const message of history.messages) {
     const filename = message.file?.name;
     if (
       typeof filename === "string" &&
@@ -166,3 +183,5 @@ export function isChatAnomaly(value: unknown): value is ChatAnomaly {
     value.detail.trim(),
   );
 }
+import { classifyAssistantErrorIntent } from "./error-intent";
+

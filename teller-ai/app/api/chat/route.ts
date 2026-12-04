@@ -723,7 +723,8 @@ async function runParallelResearch(
                 userId
                   ? "The user is signed in to this chat. Do not ask them to sign in to save chat history or generate images; this does not authorize connected apps."
                   : "",
-                errorIntent === "AUTH_REQUIRED"
+                errorIntent === "AUTH_REQUIRED" ||
+                errorIntent === "IMAGE_ACCESS_REQUIRED"
                   ? "The previous reply incorrectly asked this signed-in user to log in. Answer the original request directly without repeating that claim."
                   : "The previous draft was an error response or invalid pseudo-tool code. Ignore it and answer the original request without repeating an error or emitting <tool_code>.",
                 toolCallCount > 0

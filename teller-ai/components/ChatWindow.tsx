@@ -638,6 +638,53 @@ function renderMathBlock(block: string, key: string): ReactNode {
   );
 }
 
+function splitMarkdownTableRow(line: string) {
+  const cells: string[] = [];
+  let cell = "";
+  let codeTicks = 0;
+
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (character === "\\" && line[index + 1] === "|") {
+      cell += "|";
+      index += 1;
+    } else if (character === "`") {
+      let end = index + 1;
+      while (line[end] === "`") end += 1;
+      const tickCount = end - index;
+      if (codeTicks === 0) codeTicks = tickCount;
+      else if (codeTicks === tickCount) codeTicks = 0;
+      cell += line.slice(index, end);
+      index = end - 1;
+    } else if (character === "|" && codeTicks === 0) {
+      cells.push(cell.trim());
+      cell = "";
+    } else {
+      cell += character;
+    }
+  }
+  cells.push(cell.trim());
+
+  const trimmedLine = line.trim();
+  if (trimmedLine.startsWith("|") && cells[0] === "") cells.shift();
+  if (trimmedLine.endsWith("|") && cells[cells.length - 1] === "") cells.pop();
+  return cells;
+}
+
+function getMarkdownTableAlignments(delimiterLine: string, columnCount: number) {
+  const cells = splitMarkdownTableRow(delimiterLine);
+  if (
+    cells.length !== columnCount ||
+    !cells.every((cell) => /^:?-{3,}:?$/.test(cell))
+  ) return null;
+
+  return cells.map((cell) => (
+    cell.startsWith(":")
+      ? cell.endsWith(":") ? "center" as const : "left" as const
+      : cell.endsWith(":") ? "right" as const : undefined
+  ));
+}
+
 function getImageDownloadFilename(imageUrl: string, index: number) {
   const mediaType = imageUrl.match(/^data:(image\/[a-z0-9.+-]+)/i)?.[1]?.toLowerCase();
   const extension = mediaType?.slice("image/".length) || "png";
@@ -810,12 +857,65 @@ function FormattedMessage({ content, onCopyCode, showCodeCopy = true }: { conten
           paragraphLines = [];
         };
 
-        lines.forEach((line, lineIndex) => {
+        for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+          const line = lines[lineIndex];
           const heading = line.match(/^(#{1,3})\s+(.+)$/);
           const bullet = line.match(/^\s*[-*]\s+(.+)$/);
           const numbered = line.match(/^\s*\d+\.\s+(.+)$/);
+          const headerCells = line.includes("|") ? splitMarkdownTableRow(line) : [];
+          const tableAlignments = headerCells.length > 0 && lineIndex + 1 < lines.length
+            ? getMarkdownTableAlignments(lines[lineIndex + 1], headerCells.length)
+            : null;
           if (!line.trim()) {
             flushParagraph();
+          } else if (tableAlignments) {
+            flushParagraph();
+            const tableRows: string[][] = [];
+            let nextLineIndex = lineIndex + 2;
+            while (nextLineIndex < lines.length && lines[nextLineIndex].includes("|")) {
+              const cells = splitMarkdownTableRow(lines[nextLineIndex]);
+              tableRows.push(Array.from(
+                { length: headerCells.length },
+                (_, cellIndex) => cells[cellIndex] || "",
+              ));
+              nextLineIndex += 1;
+            }
+            output.push(
+              <div key={`${index}-${segmentIndex}-table-${lineIndex}`} className="my-3 max-w-full overflow-x-auto rounded-lg border border-neutral-700">
+                <table className="w-full min-w-max border-collapse text-left text-sm">
+                  <thead className="bg-neutral-800/80 text-neutral-100">
+                    <tr>
+                      {headerCells.map((cell, cellIndex) => (
+                        <th
+                          key={cellIndex}
+                          scope="col"
+                          style={{ textAlign: tableAlignments[cellIndex] }}
+                          className="border-b border-neutral-700 px-3 py-2 font-semibold"
+                        >
+                          {renderInlineMarkdown(cell)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-800">
+                    {tableRows.map((row, rowIndex) => (
+                      <tr key={rowIndex} className="align-top even:bg-white/[0.025]">
+                        {row.map((cell, cellIndex) => (
+                          <td
+                            key={cellIndex}
+                            style={{ textAlign: tableAlignments[cellIndex] }}
+                            className="max-w-sm whitespace-normal break-words px-3 py-2 text-neutral-300"
+                          >
+                            {renderInlineMarkdown(cell)}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>,
+            );
+            lineIndex = nextLineIndex - 1;
           } else if (heading) {
             flushParagraph();
             output.push(<h3 key={`${index}-${segmentIndex}-${lineIndex}`} className="mt-3 text-base font-semibold text-white">{renderInlineMarkdown(heading[2])}</h3>);
@@ -828,7 +928,7 @@ function FormattedMessage({ content, onCopyCode, showCodeCopy = true }: { conten
           } else {
             paragraphLines.push({ line, index: lineIndex });
           }
-        });
+        }
         flushParagraph();
       });
     }
@@ -958,14 +1058,26 @@ export default function ChatWindow() {
   const requestModelAnomalyReview = useCallback(async (history: HistoryItem) => {
     const signature = JSON.stringify([
       history.title,
-      history.messages.map((message) => [message.role, message.content]),
+      history.messages.map((message) => [
+        message.role,
+        message.content,
+        message.file?.name,
+        message.pendingAction?.actions.map((action) => action.toolSlug),
+      ]),
     ]);
     anomalyReviewSignaturesRef.current.set(history.id, signature);
+    const token = isAuthenticated ? await getAccessTokenSilently() : null;
+    const localFindings = analyzeChatAnomalies(history);
     const response = await fetch("/api/anomaly", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify({
+        historyId: history.id,
         title: history.title,
+        localFindings,
         messages: history.messages.map((message) => ({
           role: message.role,
           content: message.content,
@@ -986,7 +1098,7 @@ export default function ChatWindow() {
       [history.id]: findings,
     }));
     return findings;
-  }, []);
+  }, [getAccessTokenSilently, isAuthenticated]);
 
   const [input, setInput] = useState("");
   const [selectedPromptAction, setSelectedPromptAction] = useState<PromptAction | null>(null);
@@ -2033,7 +2145,12 @@ export default function ChatWindow() {
     if (!history || !history.messages.some((message) => message.role === "user" && message.content.trim())) return;
     const signature = JSON.stringify([
       history.title,
-      history.messages.map((message) => [message.role, message.content]),
+      history.messages.map((message) => [
+        message.role,
+        message.content,
+        message.file?.name,
+        message.pendingAction?.actions.map((action) => action.toolSlug),
+      ]),
     ]);
     if (anomalyReviewSignaturesRef.current.get(history.id) === signature) return;
     void requestModelAnomalyReview(history).catch((error) => {
