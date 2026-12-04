@@ -52,7 +52,9 @@ import { THINK_MODE_USAGE_COST } from "@/lib/plans";
 import { formatTextForSpeech, splitTextForSpeech } from "@/lib/voice-format";
 import {
   analyzeChatAnomalies,
+  isChatAnomaly,
   isTitleAnomaly,
+  type ChatAnomaly,
 } from "@/lib/anomaly-intent";
 
 type PromptAction = "image" | "write" | "search";
@@ -933,16 +935,58 @@ export default function ChatWindow() {
   const historyHydratedRef = useRef(false);
   const agentQueryHandledRef = useRef(false);
   const autoTitleFixAttemptedRef = useRef(new Set<string>());
+  const anomalyReviewSignaturesRef = useRef(new Map<string, string>());
+  const [modelAnomaliesByHistory, setModelAnomaliesByHistory] = useState<
+    Record<string, ChatAnomaly[]>
+  >({});
+  const [isAnomalyAuditRunning, setIsAnomalyAuditRunning] = useState(false);
   const historyAnomalies = useMemo(
     () => Object.fromEntries(
       histories.flatMap((history) => {
-        const anomalies = analyzeChatAnomalies(history);
+        const anomalies = [
+          ...analyzeChatAnomalies(history),
+          ...(modelAnomaliesByHistory[history.id] || []),
+        ].filter((anomaly, index, all) => (
+          all.findIndex((other) => other.code === anomaly.code && other.detail === anomaly.detail) === index
+        ));
         return anomalies.length > 0 ? [[history.id, anomalies]] : [];
       }),
     ),
-    [histories],
+    [histories, modelAnomaliesByHistory],
   );
   const [anomalyAuditMessage, setAnomalyAuditMessage] = useState("");
+  const requestModelAnomalyReview = useCallback(async (history: HistoryItem) => {
+    const signature = JSON.stringify([
+      history.title,
+      history.messages.map((message) => [message.role, message.content]),
+    ]);
+    anomalyReviewSignaturesRef.current.set(history.id, signature);
+    const response = await fetch("/api/anomaly", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: history.title,
+        messages: history.messages.map((message) => ({
+          role: message.role,
+          content: message.content,
+          toolNames: message.pendingAction?.actions.map((action) => action.toolSlug) || [],
+        })),
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`Anomaly model request failed (HTTP ${response.status}).`);
+    }
+    const data = await response.json() as { findings?: unknown };
+    if (!Array.isArray(data.findings)) {
+      throw new Error("Anomaly model returned an invalid findings list.");
+    }
+    const findings = data.findings.filter(isChatAnomaly);
+    setModelAnomaliesByHistory((previous) => ({
+      ...previous,
+      [history.id]: findings,
+    }));
+    return findings;
+  }, []);
 
   const [input, setInput] = useState("");
   const [selectedPromptAction, setSelectedPromptAction] = useState<PromptAction | null>(null);
@@ -1597,31 +1641,51 @@ export default function ChatWindow() {
     });
   }
 
-  function auditSavedHistory() {
-    const findings = histories.flatMap((history) => {
-      const anomalies = analyzeChatAnomalies(history);
-      return anomalies.length > 0 ? [{ history, anomalies }] : [];
-    });
-    const titleFixCount = findings.filter(({ history, anomalies }) => (
-      anomalies.some(isTitleAnomaly) &&
-      !autoTitleFixAttemptedRef.current.has(history.id)
-    )).length;
-    setAnomalyAuditMessage(
-      findings.length === 0
-        ? `Checked ${histories.length} saved chats; no anomalies found.`
-        : `Checked ${histories.length} saved chats; found ${findings.length} with anomalies. ${
-            titleFixCount > 0 ? `Automatically repairing ${titleFixCount} title${titleFixCount === 1 ? "" : "s"}.` : ""
-          }`,
-    );
-    for (const { history, anomalies } of findings) {
-      if (
+  async function auditSavedHistory() {
+    if (isAnomalyAuditRunning) return;
+    setIsAnomalyAuditRunning(true);
+    setAnomalyAuditMessage(`Reviewing ${histories.length} saved chats with the classifier model...`);
+    const modelFindingsById: Record<string, ChatAnomaly[]> = {};
+    let failedReviews = 0;
+    try {
+      for (const history of histories) {
+        if (!history.messages.some((message) => message.role === "user" && message.content.trim())) continue;
+        try {
+          modelFindingsById[history.id] = await requestModelAnomalyReview(history);
+        } catch (error) {
+          failedReviews += 1;
+          console.error(`Could not audit chat ${history.id}:`, error);
+        }
+      }
+
+      const findings = histories.flatMap((history) => {
+        const anomalies = [
+          ...analyzeChatAnomalies(history),
+          ...(modelFindingsById[history.id] || modelAnomaliesByHistory[history.id] || []),
+        ].filter((anomaly, index, all) => (
+          all.findIndex((other) => other.code === anomaly.code && other.detail === anomaly.detail) === index
+        ));
+        return anomalies.length > 0 ? [{ history, anomalies }] : [];
+      });
+      const titleFixes = findings.filter(({ history, anomalies }) => (
         anomalies.some(isTitleAnomaly) &&
-        history.messages.some((message) => message.role === "user" && message.content.trim()) &&
         !autoTitleFixAttemptedRef.current.has(history.id)
-      ) {
+      ));
+      setAnomalyAuditMessage(
+        `Checked ${histories.length} saved chats; found ${findings.length} with anomalies.` +
+        (titleFixes.length > 0
+          ? ` Automatically repairing ${titleFixes.length} title${titleFixes.length === 1 ? "" : "s"}.`
+          : "") +
+        (failedReviews > 0
+          ? ` Model review failed for ${failedReviews} chat${failedReviews === 1 ? "" : "s"}.`
+          : ""),
+      );
+      for (const { history } of titleFixes) {
         autoTitleFixAttemptedRef.current.add(history.id);
         void generateConversationTitle(history.id, history.messages, history.title, true);
       }
+    } finally {
+      setIsAnomalyAuditRunning(false);
     }
   }
 
@@ -1946,7 +2010,10 @@ export default function ChatWindow() {
   useEffect(() => {
     if (!historyHydratedRef.current || isIncognito) return;
     for (const history of histories) {
-      const anomalies = analyzeChatAnomalies(history);
+      const anomalies = [
+        ...analyzeChatAnomalies(history),
+        ...(modelAnomaliesByHistory[history.id] || []),
+      ];
       if (
         anomalies.some(isTitleAnomaly) &&
         history.messages.some((message) => message.role === "user" && message.content.trim()) &&
@@ -1958,7 +2025,27 @@ export default function ChatWindow() {
     }
   // The helper is intentionally not memoized; this effect runs only when history changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [histories, isIncognito]);
+  }, [histories, isIncognito, modelAnomaliesByHistory]);
+
+  useEffect(() => {
+    if (!historyHydratedRef.current || isIncognito || loading || !activeHistoryId) return;
+    const history = histories.find((item) => item.id === activeHistoryId);
+    if (!history || !history.messages.some((message) => message.role === "user" && message.content.trim())) return;
+    const signature = JSON.stringify([
+      history.title,
+      history.messages.map((message) => [message.role, message.content]),
+    ]);
+    if (anomalyReviewSignaturesRef.current.get(history.id) === signature) return;
+    void requestModelAnomalyReview(history).catch((error) => {
+      console.error(`Could not audit chat ${history.id}:`, error);
+    });
+  }, [
+    activeHistoryId,
+    histories,
+    isIncognito,
+    loading,
+    requestModelAnomalyReview,
+  ]);
 
   function updateHistoryMessages(
     historyId: string | null,
@@ -3213,10 +3300,13 @@ export default function ChatWindow() {
                   <button
                     type="button"
                     onClick={auditSavedHistory}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-xs font-medium text-amber-100 transition hover:bg-amber-400/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
+                    disabled={isAnomalyAuditRunning}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-xs font-medium text-amber-100 transition hover:bg-amber-400/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 disabled:cursor-wait disabled:opacity-60"
                   >
-                    <AlertTriangle size={14} aria-hidden="true" />
-                    Audit saved chats
+                    {isAnomalyAuditRunning
+                      ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
+                      : <AlertTriangle size={14} aria-hidden="true" />}
+                    {isAnomalyAuditRunning ? "Auditing chats..." : "Audit saved chats"}
                   </button>
                   {anomalyAuditMessage && (
                     <p className="mt-2 px-1 text-[11px] leading-4 text-neutral-400" role="status" aria-live="polite">
@@ -3266,12 +3356,15 @@ export default function ChatWindow() {
                             )}
                             <span className="min-w-0 flex-1 whitespace-normal break-words leading-4">{h.title}</span>
                             {historyAnomalies[h.id]?.length ? (
-                              <AlertTriangle
-                                size={13}
-                                aria-label={`${historyAnomalies[h.id]?.length ?? 0} chat anomaly findings`}
+                              <span
                                 title={historyAnomalies[h.id]?.map((anomaly) => anomaly.detail).join(" ") || ""}
                                 className="mt-0.5 shrink-0 text-amber-300"
-                              />
+                              >
+                                <AlertTriangle
+                                  size={13}
+                                  aria-label={`${historyAnomalies[h.id]?.length ?? 0} chat anomaly findings`}
+                                />
+                              </span>
                             ) : null}
                             {unreadHistoryIds.has(h.id) && (
                               <span

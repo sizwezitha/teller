@@ -344,6 +344,140 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function containsPseudoToolCode(content: string) {
+  return /<tool_code\b/i.test(content);
+}
+
+function stripPseudoToolCode(content: string) {
+  return content
+    .replace(/<tool_code\b[^>]*>[\s\S]*?(?:<\/tool_code\s*>|$)/gi, "")
+    .replace(/<\/?tool_code\b[^>]*>/gi, "")
+    .trim();
+}
+
+function sanitizeToolArguments(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return stripPseudoToolCode(value);
+  if (depth >= 16) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeToolArguments(item, depth + 1));
+  }
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        sanitizeToolArguments(item, depth + 1),
+      ]),
+    );
+  }
+  return value;
+}
+
+function isRetryableModelError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return /NVIDIA chat request failed \((?:408|409|425|429|5\d\d)\)/i.test(message) ||
+    /\b(?:fetch failed|network error|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up)\b/i.test(message);
+}
+
+async function retryModelGeneration<T>(
+  generate: () => Promise<T>,
+  signal: AbortSignal,
+  maxRetries = 2,
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    signal.throwIfAborted();
+    try {
+      return await generate();
+    } catch (error) {
+      if (!isRetryableModelError(error) || attempt >= maxRetries) throw error;
+      console.error(`Transient AI generation failure; retrying (${attempt + 1}/${maxRetries}).`, error);
+      await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+    }
+  }
+}
+
+type ValidatedToolCallBatch =
+  | {
+      ok: true;
+      calls: TellerToolCall[];
+      argumentsById: Map<string, Record<string, unknown>>;
+    }
+  | { ok: false; reason: string };
+
+function validateModelToolCalls(
+  value: unknown,
+  availableTools: unknown[],
+): ValidatedToolCallBatch {
+  if (value === undefined || value === null) {
+    return { ok: true, calls: [], argumentsById: new Map() };
+  }
+  if (!Array.isArray(value)) {
+    return { ok: false, reason: "The tool-call list was malformed." };
+  }
+  if (value.length > MAX_TOOL_CALLS_PER_REQUEST) {
+    return { ok: false, reason: "The tool-call list exceeded the allowed size." };
+  }
+
+  const requiredByToolName = new Map<string, string[]>();
+  for (const tool of availableTools) {
+    if (!isRecord(tool) || !isRecord(tool.function) || typeof tool.function.name !== "string") {
+      continue;
+    }
+    const parameters = tool.function.parameters;
+    const required = isRecord(parameters) && Array.isArray(parameters.required)
+      ? parameters.required.filter((field): field is string => typeof field === "string")
+      : [];
+    requiredByToolName.set(tool.function.name, required);
+  }
+  const availableNames = new Set(requiredByToolName.keys());
+  const calls: TellerToolCall[] = [];
+  const argumentsById = new Map<string, Record<string, unknown>>();
+  const callIds = new Set<string>();
+
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      !item.id.trim() ||
+      callIds.has(item.id) ||
+      item.type !== "function" ||
+      !isRecord(item.function) ||
+      typeof item.function.name !== "string" ||
+      !availableNames.has(item.function.name) ||
+      typeof item.function.arguments !== "string"
+    ) {
+      return { ok: false, reason: "A tool call did not match an available function." };
+    }
+
+    let rawArguments: unknown;
+    try {
+      rawArguments = JSON.parse(item.function.arguments);
+    } catch {
+      return { ok: false, reason: "A tool call contained invalid JSON arguments." };
+    }
+    const cleanArguments = sanitizeToolArguments(rawArguments);
+    if (!isRecord(cleanArguments)) {
+      return { ok: false, reason: "Tool arguments must be a JSON object." };
+    }
+    const requiredFields = requiredByToolName.get(item.function.name) || [];
+    if (requiredFields.some((field) => !Object.prototype.hasOwnProperty.call(cleanArguments, field))) {
+      return { ok: false, reason: "A tool call omitted a required argument." };
+    }
+
+    callIds.add(item.id);
+    calls.push({
+      id: item.id,
+      type: "function",
+      function: {
+        name: item.function.name,
+        arguments: JSON.stringify(cleanArguments),
+      },
+    });
+    argumentsById.set(item.id, cleanArguments);
+  }
+
+  return { ok: true, calls, argumentsById };
+}
+
 type ParallelChatMessage = {
   role: string;
   content?: string | null;
@@ -538,10 +672,14 @@ async function runParallelResearch(
     (toolIntent === "PARALLEL_ONLY" || toolIntent === "PARALLEL_AND_COMPOSIO");
   const needsComposioTools = hasComposioIntent;
   let toolCallCount = 0;
-  const recoverErrorResponse = async (response: string) => {
-    const errorIntent = classifyAssistantErrorIntent(response, Boolean(userId));
-    if (errorIntent === "NONE") return { reply: response };
-    if (toolCallCount > 0) return { reply: response };
+  const recoverErrorResponse = async (
+    response: string,
+    recoveryMessages: ParallelChatMessage[] = messages,
+  ) => {
+    let errorIntent = classifyAssistantErrorIntent(response, Boolean(userId));
+    if (errorIntent === "NONE" && !containsPseudoToolCode(response)) {
+      return { reply: response };
+    }
 
     if (
       errorIntent === "AUTH_REQUIRED" &&
@@ -565,34 +703,52 @@ async function runParallelResearch(
       }
     }
 
-    try {
-      const recoveredReply = await callTellerAI(
-        messages.map((message) => ({
-          role: message.role,
-          content: typeof message.content === "string" ? message.content : "",
-        })),
-        {
-          country,
-          userName,
-          userMemory,
-          thinkMode,
-          maxTokens: thinkMode ? thinkOutputTokenLimit : undefined,
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const recoveredReply = await retryModelGeneration(
+          () => callTellerAI(
+            recoveryMessages.map((message) => ({
+              ...message,
+              role: message.role,
+              content: typeof message.content === "string" ? message.content : "",
+            })),
+            {
+              country,
+              userName,
+              userMemory,
+              thinkMode,
+              maxTokens: thinkMode ? thinkOutputTokenLimit : undefined,
+              signal,
+              systemPrompt: [
+                userId
+                  ? "The user is signed in to this chat. Do not ask them to sign in to save chat history or generate images; this does not authorize connected apps."
+                  : "",
+                errorIntent === "AUTH_REQUIRED"
+                  ? "The previous reply incorrectly asked this signed-in user to log in. Answer the original request directly without repeating that claim."
+                  : "The previous draft was an error response or invalid pseudo-tool code. Ignore it and answer the original request without repeating an error or emitting <tool_code>.",
+                toolCallCount > 0
+                  ? "Use only verified tool results already present in the conversation. Do not claim uncompleted actions, and do not repeat or initiate tool actions."
+                  : "",
+              ].filter(Boolean).join(" "),
+            },
+          ),
           signal,
-          systemPrompt: [
-            userId
-              ? "The user is signed in to this chat. Do not ask them to sign in to save chat history or generate images; this does not authorize connected apps."
-              : "",
-            errorIntent === "AUTH_REQUIRED"
-              ? "The previous reply incorrectly asked this signed-in user to log in. Answer the original request directly without repeating that claim."
-              : "The previous attempt returned no usable response. Answer the original request directly instead of repeating an error message.",
-          ].filter(Boolean).join(" "),
-        },
-      );
-      return { reply: recoveredReply };
-    } catch (error) {
-      console.error("Could not recover from an AI error response:", error);
-      return { reply: response };
+        );
+        const recoveredErrorIntent = classifyAssistantErrorIntent(recoveredReply, Boolean(userId));
+        if (recoveredErrorIntent === "NONE" && !containsPseudoToolCode(recoveredReply)) {
+          return { reply: stripPseudoToolCode(recoveredReply) };
+        }
+        errorIntent = recoveredErrorIntent;
+      } catch (error) {
+        console.error(`Could not recover from an AI error response (attempt ${attempt + 1}/2):`, error);
+      }
     }
+
+    return {
+      reply: toolCallCount > 0
+        ? "I couldn't produce a usable summary of the completed tool results. The tools were not run again."
+        : "I couldn't produce a usable reply this time. Please try again.",
+    };
   };
 
   if (!isSpecialtyAgent && toolIntent === "COMPOSIO_ONLY") {
@@ -624,44 +780,39 @@ async function runParallelResearch(
   }
 
   if (toolIntent === "CHAT_ONLY" && !isSpecialtyAgent && !needsComposioTools) {
-    const response = await callTellerAI(
-      messages.map((message) => ({
-        role: message.role,
-        content: typeof message.content === "string" ? message.content : "",
-      })),
-      {
-        country,
-        userName,
-        userMemory,
-        thinkMode,
-        maxTokens: thinkMode ? thinkOutputTokenLimit : undefined,
-        signal,
-        systemPrompt: [
-          userId
-            ? "The user is signed in to this chat. Do not ask them to sign in to save chat history or generate images; this does not authorize connected apps."
-            : "",
-          generatedImageHandled
-            ? "The app has already generated the requested image. Do not generate or edit another image."
-            : "",
-          ANSWER_CHOICES_PROMPT,
-        ].filter(Boolean).join(" "),
-      },
+    const response = await retryModelGeneration(
+      () => callTellerAI(
+        messages.map((message) => ({
+          role: message.role,
+          content: typeof message.content === "string" ? message.content : "",
+        })),
+        {
+          country,
+          userName,
+          userMemory,
+          thinkMode,
+          maxTokens: thinkMode ? thinkOutputTokenLimit : undefined,
+          signal,
+          systemPrompt: [
+            userId
+              ? "The user is signed in to this chat. Do not ask them to sign in to save chat history or generate images; this does not authorize connected apps."
+              : "",
+            generatedImageHandled
+              ? "The app has already generated the requested image. Do not generate or edit another image."
+              : "",
+            ANSWER_CHOICES_PROMPT,
+          ].filter(Boolean).join(" "),
+        },
+      ),
+      signal,
     );
-    if (/<tool_code\b/i.test(response)) {
-      return {
-        reply: "I did not execute that tool snippet, so no connected-app data was accessed. Please try again after connecting the requested app.",
-        commandChoices: [] as string[],
-        imageSearchResults: [] as ParallelImageSearchResult[],
-        googleMapsEmbedUrl: null,
-      };
-    }
+    const recovered = await recoverErrorResponse(response);
     const translatedReply = translateComposioToolCommands(
-      response,
+      recovered.reply,
       new Set(COMPOSIO_META_TOOL_SLUGS),
     );
-    const recovered = await recoverErrorResponse(translatedReply.reply);
     return {
-      reply: recovered.reply,
+      reply: stripPseudoToolCode(translatedReply.reply),
       commandChoices: translatedReply.choices,
       imageSearchResults: [] as ParallelImageSearchResult[],
       googleMapsEmbedUrl: null,
@@ -736,7 +887,7 @@ async function runParallelResearch(
   const imageSearchResults: ParallelImageSearchResult[] = [];
   const seenImageUrls = new Set<string>();
   let completed = false;
-  let pseudoToolCodeRetries = 0;
+  let invalidModelOutputRetries = 0;
   let composioWorkflowId: string | null = null;
   let googleMapsEmbedUrl: string | null = null;
   let reply: string | null = null;
@@ -761,7 +912,8 @@ async function runParallelResearch(
     let compactPrompt = false;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
-        assistant = await callTellerAIWithTools(toolMessages, availableTools, {
+        assistant = await retryModelGeneration(
+          () => callTellerAIWithTools(toolMessages, availableTools, {
           country,
           userName,
           userMemory,
@@ -887,7 +1039,9 @@ async function runParallelResearch(
             "Cite sources with their titles and URLs when answering from web results, and distinguish sourced facts from your own analysis.",
             ANSWER_CHOICES_PROMPT,
           ].join(" "),
-        });
+          }),
+          signal,
+        );
         break;
       } catch (error) {
         const affordableTokens = getAffordableOutputTokens(error);
@@ -907,32 +1061,47 @@ async function runParallelResearch(
       throw new Error("Teller AI could not fit this request within the available credits.");
     }
 
-    const toolCalls = assistant.tool_calls || [];
+    const toolCallValidation = validateModelToolCalls(assistant.tool_calls, availableTools);
+    if (!toolCallValidation.ok) {
+      if (invalidModelOutputRetries < 2 && turn < maxTurns - 1) {
+        invalidModelOutputRetries += 1;
+        toolMessages.push({
+          role: "assistant",
+          content: "The previous tool-call response was rejected and was not executed.",
+        });
+        toolMessages.push({
+          role: "user",
+          content: `Retry the request using only valid function calls from the available tools, or answer normally if no tool is needed. Validation issue: ${toolCallValidation.reason}`,
+        });
+        continue;
+      }
+      reply = "I couldn't validate the requested tool action, so it was not run. Please try again.";
+      completed = true;
+      break;
+    }
+
+    const toolCalls = toolCallValidation.calls;
+    const assistantContent = typeof assistant.content === "string" ? assistant.content : "";
     if (!toolCalls.length) {
-      if (typeof assistant.content === "string" && /<tool_code\b/i.test(assistant.content)) {
-        if (
-          pseudoToolCodeRetries === 0 &&
-          composioSessionId &&
-          composioDiscoveryTools.length > 0 &&
-          turn < maxTurns - 1
-        ) {
-          pseudoToolCodeRetries += 1;
+      if (containsPseudoToolCode(assistantContent)) {
+        if (invalidModelOutputRetries < 2 && turn < maxTurns - 1) {
+          invalidModelOutputRetries += 1;
           toolMessages.push({
             role: "assistant",
-            content: "The previous response was not a tool execution.",
+            content: "The previous response was rejected and no tool was executed.",
           });
           toolMessages.push({
             role: "user",
-            content: "The connected-app action has not been run. Use the actual Composio discovery and execution function tools available in this chat. Do not output pseudo-tool code. If no required tool is available, state clearly that no action was executed.",
+            content: "Retry without pseudo-tool markup or code. Use an actual available function call if a tool is needed; otherwise answer normally.",
           });
           continue;
         }
-        reply = "I did not execute that tool snippet, so no connected-app data was accessed. Please try again after signing in and connecting the requested app.";
+        reply = "I couldn't produce a valid reply, and no tool action was executed. Please try again.";
         completed = true;
         break;
       }
       if (isComposioDiscoveryTurn) continue;
-      reply = assistant.content || "Sorry, I could not generate a response.";
+      reply = assistantContent || "Sorry, I could not generate a response.";
       completed = true;
       break;
     }
@@ -942,17 +1111,18 @@ async function runParallelResearch(
 
     toolMessages.push({
       role: "assistant",
-      content: assistant.content || null,
+      content: stripPseudoToolCode(assistantContent) || null,
       tool_calls: toolCalls,
     });
     for (const toolCall of toolCalls) {
       signal.throwIfAborted();
+      const parsedArguments = toolCallValidation.argumentsById.get(toolCall.id);
+      if (!parsedArguments) {
+        throw new Error("Teller AI returned tool arguments that were not validated.");
+      }
       const documenteroTool = documenteroToolMap.get(toolCall.function.name);
       if (documenteroTool) {
-        const rawArguments: unknown = JSON.parse(toolCall.function.arguments);
-        if (!isRecord(rawArguments)) {
-          throw new Error("Teller AI returned invalid Documentero tool arguments.");
-        }
+        const rawArguments = parsedArguments;
 
         if (!isDocumenteroReadOnlyTool(documenteroTool.functionName)) {
           if (documenteroTool.toolName !== "generate_document") {
@@ -1013,11 +1183,7 @@ async function runParallelResearch(
         if (!composioSessionId) {
           throw new ComposioError("Composio is not available for this chat.");
         }
-        const rawArguments: unknown = JSON.parse(toolCall.function.arguments);
-        if (!rawArguments || typeof rawArguments !== "object" || Array.isArray(rawArguments)) {
-          throw new Error("Teller AI returned invalid Composio tool arguments.");
-        }
-        const toolArguments = rawArguments as Record<string, unknown>;
+        const toolArguments = { ...parsedArguments };
         if (toolCall.function.name === "COMPOSIO_SEARCH_TOOLS") {
           toolArguments.session = composioWorkflowId
             ? { id: composioWorkflowId }
@@ -1169,11 +1335,7 @@ async function runParallelResearch(
 
       const toolName = mapOpenAIToolNameToParallelTool(toolCall.function.name);
       if (!toolName) throw new Error("Teller AI requested an unsupported Parallel action.");
-      const rawArguments: unknown = JSON.parse(toolCall.function.arguments);
-      if (!rawArguments || typeof rawArguments !== "object" || Array.isArray(rawArguments)) {
-        throw new Error("Teller AI returned invalid Parallel tool arguments.");
-      }
-      const toolArguments = rawArguments as Record<string, unknown>;
+      const toolArguments = { ...parsedArguments };
       if (toolName === "image_search" && !process.env.PARALLEL_API_KEY) {
         toolArguments.mode = "fast";
       }
@@ -1205,14 +1367,14 @@ async function runParallelResearch(
   if (reply === null) {
     throw new Error("Teller AI could not fit this request within the available credits.");
   }
-  const translatedReply = translateComposioToolCommands(reply, new Set([
+  const recovered = await recoverErrorResponse(reply, toolMessages);
+  const translatedReply = translateComposioToolCommands(recovered.reply, new Set([
     ...COMPOSIO_META_TOOL_SLUGS,
     ...composioToolSlugs,
     ...discoveredComposioTools,
   ]));
-  const recovered = await recoverErrorResponse(translatedReply.reply);
   return {
-    reply: recovered.reply,
+    reply: stripPseudoToolCode(translatedReply.reply),
     commandChoices: translatedReply.choices,
     imageSearchResults,
     googleMapsEmbedUrl,

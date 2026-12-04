@@ -8,6 +8,8 @@ export function classifyAssistantErrorIntent(
   if (
     /\b(?:could not|couldn't|can't|cannot|was unable to|wasn't able to|failed to)\s+(?:generate|provide|produce)\s+(?:(?:a|any|the)\s+)?(?:response|reply)\b/i
       .test(normalizedResponse)
+    || /^(?:sorry[,! ]*)?(?:error:\s*)?(?:something went wrong|an error occurred|a temporary error occurred|the request failed)\b/i
+      .test(normalizedResponse)
   ) {
     return "NO_RESPONSE";
   }

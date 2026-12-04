@@ -18,6 +18,7 @@ export type ChatAnomaly = {
     | "title_placeholder"
     | "title_malformed"
     | "title_mismatch"
+    | "chat_pattern"
     | "repeated_message"
     | "suspicious_filename"
     | "invalid_tool_name";
@@ -31,6 +32,15 @@ const TITLE_PREFIX_NOISE = new Set([
   "what", "with", "you",
 ]);
 const EXECUTABLE_EXTENSIONS = /\.(?:bat|cmd|com|exe|js|mjs|ps1|sh)$/i;
+const ANOMALY_CODES: ReadonlySet<unknown> = new Set([
+  "title_placeholder",
+  "title_malformed",
+  "title_mismatch",
+  "chat_pattern",
+  "repeated_message",
+  "suspicious_filename",
+  "invalid_tool_name",
+]);
 
 function words(value: string) {
   return new Set(
@@ -142,4 +152,17 @@ export function isTitleAnomaly(anomaly: ChatAnomaly) {
   return anomaly.code === "title_placeholder" ||
     anomaly.code === "title_malformed" ||
     anomaly.code === "title_mismatch";
+}
+
+export function isChatAnomaly(value: unknown): value is ChatAnomaly {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    "code" in value &&
+    ANOMALY_CODES.has(value.code) &&
+    "detail" in value &&
+    typeof value.detail === "string" &&
+    value.detail.trim(),
+  );
 }
