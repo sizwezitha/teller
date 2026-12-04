@@ -6,6 +6,7 @@ import Image from "next/image";
 import {
   ArrowUp,
   ArrowLeft,
+  AlertTriangle,
   BrainCircuit,
   Bold,
   Check,
@@ -44,11 +45,15 @@ import {
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import metallicTEmblem from "../Futuristic Metallic T Emblem.png";
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { encodeAudioChunksToWav } from "@/lib/recording-audio";
 import { getExplicitMemoryRequest } from "@/lib/user-memory";
 import { THINK_MODE_USAGE_COST } from "@/lib/plans";
 import { formatTextForSpeech, splitTextForSpeech } from "@/lib/voice-format";
+import {
+  analyzeChatAnomalies,
+  isTitleAnomaly,
+} from "@/lib/anomaly-intent";
 
 type PromptAction = "image" | "write" | "search";
 
@@ -927,6 +932,17 @@ export default function ChatWindow() {
   const [activeMapQuery, setActiveMapQuery] = useState("");
   const historyHydratedRef = useRef(false);
   const agentQueryHandledRef = useRef(false);
+  const autoTitleFixAttemptedRef = useRef(new Set<string>());
+  const historyAnomalies = useMemo(
+    () => Object.fromEntries(
+      histories.flatMap((history) => {
+        const anomalies = analyzeChatAnomalies(history);
+        return anomalies.length > 0 ? [[history.id, anomalies]] : [];
+      }),
+    ),
+    [histories],
+  );
+  const [anomalyAuditMessage, setAnomalyAuditMessage] = useState("");
 
   const [input, setInput] = useState("");
   const [selectedPromptAction, setSelectedPromptAction] = useState<PromptAction | null>(null);
@@ -1581,6 +1597,34 @@ export default function ChatWindow() {
     });
   }
 
+  function auditSavedHistory() {
+    const findings = histories.flatMap((history) => {
+      const anomalies = analyzeChatAnomalies(history);
+      return anomalies.length > 0 ? [{ history, anomalies }] : [];
+    });
+    const titleFixCount = findings.filter(({ history, anomalies }) => (
+      anomalies.some(isTitleAnomaly) &&
+      !autoTitleFixAttemptedRef.current.has(history.id)
+    )).length;
+    setAnomalyAuditMessage(
+      findings.length === 0
+        ? `Checked ${histories.length} saved chats; no anomalies found.`
+        : `Checked ${histories.length} saved chats; found ${findings.length} with anomalies. ${
+            titleFixCount > 0 ? `Automatically repairing ${titleFixCount} title${titleFixCount === 1 ? "" : "s"}.` : ""
+          }`,
+    );
+    for (const { history, anomalies } of findings) {
+      if (
+        anomalies.some(isTitleAnomaly) &&
+        history.messages.some((message) => message.role === "user" && message.content.trim()) &&
+        !autoTitleFixAttemptedRef.current.has(history.id)
+      ) {
+        autoTitleFixAttemptedRef.current.add(history.id);
+        void generateConversationTitle(history.id, history.messages, history.title, true);
+      }
+    }
+  }
+
   function loadHistory(id: string) {
     if (isIncognito) return;
     const h = histories.find((x) => x.id === id);
@@ -1801,6 +1845,7 @@ export default function ChatWindow() {
     historyId: string,
     conversationMessages: Message[],
     existingTitleOverride?: string,
+    force = false,
   ) {
     if (isIncognito) return;
     const userMessages = conversationMessages
@@ -1826,17 +1871,21 @@ export default function ChatWindow() {
       histories.find((history) => history.id === historyId)?.title;
     const isPlaceholderTitle = !existingTitle ||
       /^(?:new chat|\.{2,}|…+)$/i.test(existingTitle.trim());
-    if (
+    if (!force && (
       !isPlaceholderTitle &&
       existingTitle !== "New chat" &&
       existingTitle !== firstPromptTitle &&
       existingTitle !== legacyPromptTitle
-    ) return;
+    )) return;
     if (titleGenerationStartedRef.current.has(historyId)) return;
     titleGenerationStartedRef.current.add(historyId);
     setHistories((previous) => previous.map((history) => (
       history.id === historyId &&
-      (!history.title || /^(?:new chat|\.{2,}|…+)$/i.test(history.title.trim()))
+      (
+        force ||
+        !history.title ||
+        /^(?:new chat|\.{2,}|…+)$/i.test(history.title.trim())
+      )
         ? { ...history, title: firstPromptTitle, updatedAt: Date.now() }
         : history
     )));
@@ -1887,11 +1936,29 @@ export default function ChatWindow() {
           ? { ...history, title, updatedAt: Date.now() }
           : history
       )));
+      titleGenerationStartedRef.current.delete(historyId);
     } catch (error) {
       titleGenerationStartedRef.current.delete(historyId);
       console.error("Could not generate conversation title:", error);
     }
   }
+
+  useEffect(() => {
+    if (!historyHydratedRef.current || isIncognito) return;
+    for (const history of histories) {
+      const anomalies = analyzeChatAnomalies(history);
+      if (
+        anomalies.some(isTitleAnomaly) &&
+        history.messages.some((message) => message.role === "user" && message.content.trim()) &&
+        !autoTitleFixAttemptedRef.current.has(history.id)
+      ) {
+        autoTitleFixAttemptedRef.current.add(history.id);
+        void generateConversationTitle(history.id, history.messages, history.title, true);
+      }
+    }
+  // The helper is intentionally not memoized; this effect runs only when history changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [histories, isIncognito]);
 
   function updateHistoryMessages(
     historyId: string | null,
@@ -3141,6 +3208,23 @@ export default function ChatWindow() {
               >
                 New Chat
               </button>
+              {histories.length > 0 && (
+                <div className="mb-3">
+                  <button
+                    type="button"
+                    onClick={auditSavedHistory}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-xs font-medium text-amber-100 transition hover:bg-amber-400/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300"
+                  >
+                    <AlertTriangle size={14} aria-hidden="true" />
+                    Audit saved chats
+                  </button>
+                  {anomalyAuditMessage && (
+                    <p className="mt-2 px-1 text-[11px] leading-4 text-neutral-400" role="status" aria-live="polite">
+                      {anomalyAuditMessage}
+                    </p>
+                  )}
+                </div>
+              )}
               {hasSession && (
                 <>
                   {visibleModeHistories.length === 0 && (
@@ -3181,6 +3265,14 @@ export default function ChatWindow() {
                               </span>
                             )}
                             <span className="min-w-0 flex-1 whitespace-normal break-words leading-4">{h.title}</span>
+                            {historyAnomalies[h.id]?.length ? (
+                              <AlertTriangle
+                                size={13}
+                                aria-label={`${historyAnomalies[h.id]?.length ?? 0} chat anomaly findings`}
+                                title={historyAnomalies[h.id]?.map((anomaly) => anomaly.detail).join(" ") || ""}
+                                className="mt-0.5 shrink-0 text-amber-300"
+                              />
+                            ) : null}
                             {unreadHistoryIds.has(h.id) && (
                               <span
                                 role="img"
