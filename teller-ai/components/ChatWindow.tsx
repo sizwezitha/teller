@@ -3073,7 +3073,6 @@ export default function ChatWindow() {
     : activeAgent === "monday"
       ? "monday.com"
       : "Grope";
-  const ActiveAgentIcon = activeAgent === "teller" ? Orbit : Sparkles;
   const normalizedHistorySearchQuery = historySearchQuery.trim().toLocaleLowerCase();
   const matchingModeHistories = modeHistories.filter((history) => (
     !normalizedHistorySearchQuery ||
@@ -3367,17 +3366,6 @@ export default function ChatWindow() {
 
           <div className="min-h-0 flex-1 overflow-hidden space-y-5 text-sm text-neutral-400">
             <section aria-labelledby="chat-history-heading" className="flex h-full flex-col">
-              {activeAgent !== "teller" && (
-                <div className="mb-3 flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.025] px-3 py-2">
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-sky-500/10 text-sky-300">
-                    <ActiveAgentIcon size={15} aria-hidden="true" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="truncate text-xs font-semibold text-neutral-200">{activeAgentName}</p>
-                    <p className="text-[10px] text-neutral-500">Independent chat history</p>
-                  </div>
-                </div>
-              )}
               <div className="mb-2 flex items-center justify-between px-1">
                 <h2 id="chat-history-heading" className="text-[10px] font-semibold uppercase tracking-[0.16em] text-neutral-500">Chat history</h2>
               </div>
@@ -3599,17 +3587,6 @@ export default function ChatWindow() {
                   </button>
                 </>
               )}
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 text-sky-200">
-                <ActiveAgentIcon size={18} strokeWidth={1.8} aria-hidden="true" />
-              </span>
-              <div className="leading-tight">
-                <div className="text-sm font-semibold">{activeAgentName}</div>
-                <div className="text-xs text-neutral-400">
-                  {activeAgent === "teller"
-                    ? hasSession ? "Powerful AI assistance" : "AI assistance"
-                    : "Explore agent · separate chat history"}
-                </div>
-              </div>
             </div>
             <div className="flex items-center gap-2">
               {hasSession && activeAgent === "teller" && (
