@@ -37,7 +37,7 @@ function sanitizeHistory(value: unknown[]) {
     .map((item) => ({
       id: typeof item.id === "string" ? item.id.slice(0, 100) : crypto.randomUUID(),
       title: typeof item.title === "string" ? item.title.slice(0, 120) : "New chat",
-      agent: item.agent === "cyber" || item.agent === "maps" || item.agent === "monday"
+      agent: item.agent === "cyber" || item.agent === "maps" || item.agent === "monday" || item.agent === "code"
         ? item.agent
         : "teller",
       ...(typeof item.mapQuery === "string"
@@ -89,6 +89,10 @@ function sanitizeHistory(value: unknown[]) {
                   : {}),
                 ...(typeof message.imageDescription === "string"
                   ? { imageDescription: message.imageDescription.slice(0, 600) }
+                  : {}),
+                ...(typeof message.codeAgentAnomalyId === "string" &&
+                  /^[a-f0-9]{64}$/i.test(message.codeAgentAnomalyId)
+                  ? { codeAgentAnomalyId: message.codeAgentAnomalyId }
                   : {}),
                 ...(sanitizedFile ? { file: sanitizedFile } : {}),
                 ...(typeof message.imageStoragePath === "string" && message.imageStoragePath.startsWith("postgres:")

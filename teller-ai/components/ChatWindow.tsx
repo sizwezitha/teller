@@ -119,6 +119,7 @@ type Message = {
   imageStoragePath?: string;
   imageReferenceDataUrl?: string;
   imageDescription?: string;
+  codeAgentAnomalyId?: string;
   imageSearchResults?: SearchedImageResult[];
   file?: {
     name: string;
@@ -150,7 +151,7 @@ type SearchedImageResult = {
   height?: number;
 };
 
-type AgentMode = "teller" | "maps" | "monday";
+type AgentMode = "teller" | "maps" | "monday" | "code";
 
 type PendingAppAction = {
   id: string;
@@ -387,7 +388,7 @@ function getTellerGreeting() {
 }
 
 function getHistoryAgent(agent: unknown): AgentMode {
-  return agent === "maps" || agent === "monday" ? agent : "teller";
+  return agent === "maps" || agent === "monday" || agent === "code" ? agent : "teller";
 }
 
 type SpeechRecognitionResultLike = { 0: { transcript: string } };
@@ -467,6 +468,7 @@ function resizePromptInput(textarea: HTMLTextAreaElement | null) {
 function getModeGreeting(agent: AgentMode) {
   if (agent === "maps") return "Hi! I’m CyberMaps. What place or route would you like to explore?";
   if (agent === "monday") return "Hi! I’m your monday.com agent. What would you like to find or manage?";
+  if (agent === "code") return "Hi! I’m Code Fixer. What should I inspect or fix in the Teller repository?";
   return getTellerGreeting();
 }
 
@@ -1101,6 +1103,7 @@ export default function ChatWindow() {
   const agentQueryHandledRef = useRef(false);
 
   const [input, setInput] = useState("");
+  const [codeAgentAnomalyId, setCodeAgentAnomalyId] = useState<string | null>(null);
   const [selectedPromptAction, setSelectedPromptAction] = useState<PromptAction | null>(null);
   const [selectedImageTemplatePrompt, setSelectedImageTemplatePrompt] = useState<string | null>(null);
   const [selectedWriteTemplatePrompt, setSelectedWriteTemplatePrompt] = useState<string | null>(null);
@@ -1187,6 +1190,7 @@ export default function ChatWindow() {
   const generatedImageLoadingRef = useRef(false);
   const generatedImageRetryResetRef = useRef(true);
   const [pendingFile, setPendingFile] = useState<Message["file"] | null>(null);
+  const [isImageTemplateLoading, setIsImageTemplateLoading] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>("auto");
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
@@ -1239,6 +1243,7 @@ export default function ChatWindow() {
   function selectHistory(historyId: string | null) {
     activeHistoryIdRef.current = historyId;
     setActiveHistoryId(historyId);
+    setCodeAgentAnomalyId(null);
     if (historyId) {
       setUnreadHistoryIds((current) => {
         if (!current.has(historyId)) return current;
@@ -1344,6 +1349,10 @@ export default function ChatWindow() {
         setInput(prompt);
         setSelectedPromptAction(promptAction);
         setSelectedImageTemplatePrompt(imageTemplatePrompt);
+        const imageTemplate = IMAGE_PROMPT_TEMPLATES.find(
+          (template) => template.prompt === imageTemplatePrompt,
+        );
+        if (imageTemplate) void attachImageTemplate(imageTemplate);
         resumeImageRequestAfterLoginRef.current = true;
         setShowImageLoginPrompt(true);
       }, 0);
@@ -1523,11 +1532,98 @@ export default function ChatWindow() {
     if (!isMounted || isAuthLoading || !historyHydratedRef.current || agentQueryHandledRef.current) return;
     const url = new URL(window.location.href);
     agentQueryHandledRef.current = true;
-    if (url.searchParams.has("agent")) {
+    const requestedAgent = url.searchParams.get("agent");
+    const anomalyId = url.searchParams.get("anomalyId");
+    if (requestedAgent === "code" || anomalyId) {
       url.searchParams.delete("agent");
+      url.searchParams.delete("anomalyId");
       window.history.replaceState({}, document.title, `${url.pathname}${url.search}`);
+      if (!isDeveloperAccount) {
+        window.setTimeout(
+          () => setSpeechError("Code Fixer is available only to the verified anomaly reviewer."),
+          0,
+        );
+        return;
+      }
+      if (requestedAgent !== "code" || !anomalyId || !/^[a-f0-9]{64}$/i.test(anomalyId)) {
+        window.setTimeout(
+          () => setSpeechError("Open Code Fixer from an anomaly report in Account Settings."),
+          0,
+        );
+        return;
+      }
+      void (async () => {
+        try {
+          const token = await getAccessTokenSilently();
+          const response = await fetch(`/api/admin/anomalies?id=${encodeURIComponent(anomalyId)}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+          });
+          const result = await response.json() as {
+            event?: {
+              id?: unknown;
+              title?: unknown;
+              findings?: unknown;
+            };
+            error?: unknown;
+          };
+          if (!response.ok || !result.event || result.event.id !== anomalyId) {
+            throw new Error(
+              typeof result.error === "string"
+                ? result.error
+                : "Could not load the selected anomaly report.",
+            );
+          }
+          const findings = Array.isArray(result.event.findings)
+            ? result.event.findings.flatMap((finding) => {
+                if (
+                  typeof finding !== "object" ||
+                  finding === null ||
+                  !("code" in finding) ||
+                  !("detail" in finding) ||
+                  typeof finding.code !== "string" ||
+                  typeof finding.detail !== "string"
+                ) return [];
+                return [`- ${finding.code}: ${finding.detail}`];
+              })
+            : [];
+          if (!findings.length) throw new Error("The selected report contains no findings to investigate.");
+
+          const historyId = Date.now().toString();
+          const initialMessages: Message[] = [{
+            role: "assistant",
+            content: getModeGreeting("code"),
+            createdAt: Date.now(),
+          }];
+          setHistories((previous) => [{
+            id: historyId,
+            title: "New chat",
+            agent: "code",
+            messages: initialMessages,
+            updatedAt: Date.now(),
+          }, ...previous]);
+          activeHistoryIdRef.current = historyId;
+          setActiveHistoryId(historyId);
+          setActiveAgent("code");
+          setActiveMapQuery("");
+          setMessages(initialMessages);
+          setIsSidebarOpen(false);
+          setIsImageHistoryOpen(false);
+          setIsToolsOpen(false);
+          setCodeAgentAnomalyId(anomalyId);
+          setInput([
+            "Investigate the source-code issue behind this anomaly report. Inspect the repository, identify the root cause, and propose the smallest safe fix. If a code change is justified, prepare it on a codefix/* branch and open a pull request targeting the base branch. Do not clear the anomaly report.",
+            `Report title: ${typeof result.event.title === "string" ? result.event.title : "Untitled chat"}`,
+            "Findings:",
+            ...findings,
+          ].join("\n\n"));
+        } catch (error) {
+          console.error("Could not load anomaly report for Code Fixer:", error);
+          setSpeechError(error instanceof Error ? error.message : "Could not load the anomaly report.");
+        }
+      })();
     }
-  }, [histories, isAuthLoading, isMounted]);
+  }, [getAccessTokenSilently, histories, isAuthLoading, isDeveloperAccount, isMounted]);
 
   // Persist active history whenever messages change
   useEffect(() => {
@@ -1644,6 +1740,7 @@ export default function ChatWindow() {
     if (isIncognito) return;
     setIsModeMenuOpen(false);
     setIsExploreMenuOpen(false);
+    if (mode !== "code") setCodeAgentAnomalyId(null);
     if (mode === activeAgent) {
       setIsSidebarOpen(false);
       return;
@@ -1727,6 +1824,7 @@ export default function ChatWindow() {
 
   function createNewChat(agent: AgentMode = activeAgent) {
     if (isIncognito) return;
+    setCodeAgentAnomalyId(null);
     const id = Date.now().toString();
     const initialMessages: Message[] = [
       {
@@ -2234,11 +2332,80 @@ export default function ChatWindow() {
     return generatedImage;
   }
 
+  async function attachImageTemplate(template: (typeof IMAGE_PROMPT_TEMPLATES)[number]) {
+    setIsImageTemplateLoading(true);
+    setSpeechError("");
+    try {
+      const response = await fetch(template.thumbnail);
+      if (!response.ok) throw new Error("Could not load the selected image template.");
+
+      const image = new window.Image();
+      const objectUrl = URL.createObjectURL(await response.blob());
+      try {
+        await new Promise<void>((resolve, reject) => {
+          image.onload = () => resolve();
+          image.onerror = () => reject(new Error("Could not read the selected image template."));
+          image.src = objectUrl;
+        });
+
+        const canvas = document.createElement("canvas");
+        canvas.width = 600;
+        canvas.height = 400;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("Could not prepare the selected image template.");
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+        const png = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((blob) => {
+            if (blob) resolve(blob);
+            else reject(new Error("Could not prepare the selected image template."));
+          }, "image/png");
+        });
+        if (png.size > 3 * 1024 * 1024) {
+          throw new Error("The selected image template is too large to attach.");
+        }
+
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => typeof reader.result === "string"
+            ? resolve(reader.result)
+            : reject(new Error("Could not read the selected image template."));
+          reader.onerror = () => reject(new Error("Could not read the selected image template."));
+          reader.readAsDataURL(png);
+        });
+        setPendingFile({
+          name: `${template.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.png`,
+          type: "image/png",
+          size: png.size,
+          dataUrl,
+        });
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch (error) {
+      console.error("Could not attach the selected image template:", error);
+      setSpeechError(error instanceof Error
+        ? error.message
+        : "Could not attach the selected image template.");
+    } finally {
+      setIsImageTemplateLoading(false);
+    }
+  }
+
   async function sendMessage(messageText = input, imageEditReference?: Message) {
+    if (isImageTemplateLoading) return;
     const requestPromptAction = selectedPromptAction;
     const trimmedMessage = messageText.trim();
     const submittedMessage = trimmedMessage;
     if (!submittedMessage) return;
+    if (
+      activeAgent === "code" &&
+      !codeAgentAnomalyId &&
+      !messages.some((message) => message.codeAgentAnomalyId)
+    ) {
+      setSpeechError("Open Code Fixer from an anomaly report in Account Settings.");
+      return;
+    }
     const requestsImageGeneration = requestPromptAction === "image" ||
       isExplicitImageGenerationRequest(submittedMessage) ||
       isImageModificationPrompt(submittedMessage) ||
@@ -2275,6 +2442,9 @@ export default function ChatWindow() {
       content: submittedMessage,
       createdAt: Date.now(),
       ...(requestPromptAction ? { promptAction: requestPromptAction } : {}),
+      ...(requestAgent === "code" && codeAgentAnomalyId
+        ? { codeAgentAnomalyId }
+        : {}),
       file: requestFile,
     };
 
@@ -2283,6 +2453,7 @@ export default function ChatWindow() {
     setMessages(updatedMessages);
     promptUndoStackRef.current = [];
     setInput("");
+    setCodeAgentAnomalyId(null);
     setSelectedPromptAction(null);
     setSelectedImageTemplatePrompt(null);
     setSelectedWriteTemplatePrompt(null);
@@ -2316,6 +2487,14 @@ export default function ChatWindow() {
         },
         body: JSON.stringify({
           agent: requestAgent,
+          ...(requestAgent === "code"
+            ? {
+                anomalyReportId: [...chatMessages]
+                  .reverse()
+                  .find((message) => message.codeAgentAnomalyId)
+                  ?.codeAgentAnomalyId ?? userMessage.codeAgentAnomalyId,
+              }
+            : {}),
           thinkMode: requestThinkMode,
           generatedImageHandled,
           clarifyImageIntent,
@@ -3072,7 +3251,9 @@ export default function ChatWindow() {
     ? "CyberMaps"
     : activeAgent === "monday"
       ? "monday.com"
-      : "Grope";
+      : activeAgent === "code"
+        ? "Code Fixer"
+        : "Grope";
   const normalizedHistorySearchQuery = historySearchQuery.trim().toLocaleLowerCase();
   const matchingModeHistories = modeHistories.filter((history) => (
     !normalizedHistorySearchQuery ||
@@ -4678,7 +4859,7 @@ export default function ChatWindow() {
                 <button
                   type="button"
                   onClick={() => loading ? stopActiveRequest() : void sendMessage()}
-                  disabled={!loading && (isTranscribing || (!input.trim() && !selectedImageTemplatePrompt && !pendingFile))}
+                  disabled={!loading && (isTranscribing || isImageTemplateLoading || (!input.trim() && !selectedImageTemplatePrompt && !pendingFile))}
                   className={`order-6 flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:bg-neutral-700 disabled:text-neutral-400 sm:h-11 sm:w-11 ${loading ? "bg-blue-600 text-white hover:bg-blue-500" : "bg-white text-neutral-950 hover:bg-neutral-200"}`}
                   aria-label={loading ? (isGeneratingImage ? "Stop image generation" : "Stop response") : "Send message"}
                   title={loading ? (isGeneratingImage ? "Stop image generation" : "Stop response") : "Send message"}
@@ -4717,7 +4898,9 @@ export default function ChatWindow() {
                 )}
                 {hasSession && selectedPromptAction === "image" && (
                   <section aria-label="Image prompt templates" className="mt-2 px-1">
-                    <p className="mb-2 px-2 text-xs font-medium text-neutral-400">Image templates</p>
+                    <p className="mb-2 px-2 text-xs font-medium text-neutral-400">
+                      {isImageTemplateLoading ? "Attaching image template…" : "Image templates"}
+                    </p>
                     <div className="grid grid-cols-3 gap-2">
                       {IMAGE_PROMPT_TEMPLATES.map((template) => (
                         <button
@@ -4730,6 +4913,7 @@ export default function ChatWindow() {
                             const nextInput = [basePrompt, template.prompt].filter(Boolean).join("\n\n");
                             updatePromptInput(nextInput);
                             setSelectedImageTemplatePrompt(template.prompt);
+                            void attachImageTemplate(template);
                             promptSelectionRef.current = { start: nextInput.length, end: nextInput.length };
                             requestAnimationFrame(() => {
                               const textarea = promptInputRef.current;
@@ -4737,7 +4921,7 @@ export default function ChatWindow() {
                               textarea?.setSelectionRange(nextInput.length, nextInput.length);
                             });
                           }}
-                          disabled={!hasSession || loading}
+                          disabled={!hasSession || loading || isImageTemplateLoading}
                           aria-pressed={selectedImageTemplatePrompt === template.prompt}
                           className={`min-w-0 overflow-hidden rounded-xl text-left text-xs text-neutral-300 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50 ${
                             selectedImageTemplatePrompt === template.prompt

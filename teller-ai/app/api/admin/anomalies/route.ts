@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth0-auth";
 import { isAnomalyReviewer } from "@/lib/anomaly-reviewer-access";
-import { getOpenAnomalyEvents, resolveAnomalyEvent } from "@/lib/postgres";
+import {
+  getOpenAnomalyEvent,
+  getOpenAnomalyEvents,
+  resolveAnomalyEvent,
+} from "@/lib/postgres";
 
 export const runtime = "nodejs";
 
@@ -18,6 +22,21 @@ export async function GET(request: Request) {
   }
 
   try {
+    const id = new URL(request.url).searchParams.get("id");
+    if (id !== null) {
+      if (!/^[a-f0-9]{64}$/i.test(id)) {
+        return NextResponse.json({ error: "A valid anomaly report ID is required." }, { status: 400 });
+      }
+      const event = await getOpenAnomalyEvent(id);
+      if (!event) {
+        return NextResponse.json({ error: "The anomaly report is not open or could not be found." }, { status: 404 });
+      }
+      return NextResponse.json(
+        { event },
+        { headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
+
     const events = await getOpenAnomalyEvents(100);
     return NextResponse.json(
       { events },

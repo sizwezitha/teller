@@ -841,17 +841,25 @@ export default function AccountSettingsPage() {
                             {new Date(event.lastSeenAt).toLocaleString()}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void resolveAnomaly(event.id)}
-                          disabled={resolvingAnomalyId === event.id}
-                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:bg-neutral-800 disabled:cursor-wait disabled:opacity-60"
-                        >
-                          {resolvingAnomalyId === event.id
-                            ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
-                            : <Check size={13} aria-hidden="true" />}
-                          Clear
-                        </button>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <a
+                            href={`/chat?agent=code&anomalyId=${encodeURIComponent(event.id)}`}
+                            className="rounded-lg border border-sky-400/30 px-3 py-1.5 text-xs text-sky-200 hover:bg-sky-400/10"
+                          >
+                            Fix with Code Fixer
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => void resolveAnomaly(event.id)}
+                            disabled={resolvingAnomalyId === event.id}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:bg-neutral-800 disabled:cursor-wait disabled:opacity-60"
+                          >
+                            {resolvingAnomalyId === event.id
+                              ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                              : <Check size={13} aria-hidden="true" />}
+                            Clear
+                          </button>
+                        </div>
                       </div>
                       <ul className="mt-3 space-y-1.5">
                         {event.findings.map((finding, index) => (

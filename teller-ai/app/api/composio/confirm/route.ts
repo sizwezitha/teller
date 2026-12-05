@@ -1,18 +1,24 @@
 import { NextResponse } from "next/server";
-import { getAuthenticatedUserId } from "@/lib/auth0-auth";
+import { getAuthenticatedUser } from "@/lib/auth0-auth";
+import { isAnomalyReviewer } from "@/lib/anomaly-reviewer-access";
 import { executeComposioChatTool } from "@/lib/composio";
 import {
   DocumenteroError,
   executeDocumenteroTool,
   extractDocumenteroDownloadUrl,
 } from "@/lib/documentero";
-import { consumeComposioPendingAction } from "@/lib/postgres";
+import {
+  consumeComposioPendingAction,
+  getComposioPendingAction,
+  getOpenAnomalyEvent,
+} from "@/lib/postgres";
 
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
   try {
-    const userId = await getAuthenticatedUserId(req);
+    const identity = await getAuthenticatedUser(req);
+    const userId = identity?.sub ?? null;
     if (!userId) {
       return NextResponse.json({ error: "Sign in to confirm connected-app actions." }, { status: 401 });
     }
@@ -20,6 +26,20 @@ export async function POST(req: Request) {
     const body = await req.json();
     if (typeof body.actionId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.actionId)) {
       return NextResponse.json({ error: "A valid action ID is required." }, { status: 400 });
+    }
+
+    const pendingPreview = await getComposioPendingAction(userId, body.actionId);
+    if (
+      pendingPreview &&
+      "codeAgentAnomalyId" in pendingPreview &&
+      typeof pendingPreview.codeAgentAnomalyId === "string"
+    ) {
+      if (!isAnomalyReviewer(identity?.email, identity?.email_verified)) {
+        return NextResponse.json({ error: "Only the verified anomaly reviewer can confirm Code Fixer changes." }, { status: 403 });
+      }
+      if (!await getOpenAnomalyEvent(pendingPreview.codeAgentAnomalyId)) {
+        return NextResponse.json({ error: "The anomaly report is no longer open. The change was not applied." }, { status: 409 });
+      }
     }
 
     const pendingAction = await consumeComposioPendingAction(userId, body.actionId);

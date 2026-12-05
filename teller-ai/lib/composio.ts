@@ -32,6 +32,7 @@ export type ComposioSessionTool = {
 
 export type ComposioPendingAction = {
   provider?: "composio";
+  codeAgentAnomalyId?: string;
   sessionId: string;
   toolSlug: string;
   arguments: JsonRecord;

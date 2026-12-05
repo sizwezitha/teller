@@ -380,6 +380,15 @@ export async function consumeComposioPendingAction(userId: string, id: string) {
   return result.rows[0]?.action ?? null;
 }
 
+export async function getComposioPendingAction(userId: string, id: string) {
+  await ensureSchema();
+  const result = await getPool().query<{ action: PendingAppAction }>(
+    "SELECT action FROM teller_composio_pending_actions WHERE id = $1 AND user_id = $2 AND expires_at > NOW()",
+    [id, userId],
+  );
+  return result.rows[0]?.action ?? null;
+}
+
 function currentUsageMonth() {
   const now = new Date();
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
@@ -527,6 +536,39 @@ export async function getOpenAnomalyEvents(limit = 100) {
     firstSeenAt: row.first_seen_at.toISOString(),
     lastSeenAt: row.last_seen_at.toISOString(),
   }));
+}
+
+export async function getOpenAnomalyEvent(id: string) {
+  await ensureSchema();
+  const result = await getPool().query<{
+    id: string;
+    history_id: string;
+    title: string;
+    reporter_email: string | null;
+    findings: Array<{ code: string; detail: string }>;
+    first_seen_at: Date;
+    last_seen_at: Date;
+  }>(
+    `
+      SELECT id, history_id, title, reporter_email, findings, first_seen_at, last_seen_at
+      FROM teller_anomaly_events
+      WHERE id = $1 AND status = 'open'
+      LIMIT 1
+    `,
+    [id],
+  );
+  const row = result.rows[0];
+  return row
+    ? {
+        id: row.id,
+        historyId: row.history_id,
+        title: row.title,
+        reporterEmail: row.reporter_email,
+        findings: row.findings,
+        firstSeenAt: row.first_seen_at.toISOString(),
+        lastSeenAt: row.last_seen_at.toISOString(),
+      }
+    : null;
 }
 
 export async function resolveAnomalyEvent(id: string) {
